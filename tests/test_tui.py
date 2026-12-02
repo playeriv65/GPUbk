@@ -15,6 +15,7 @@ from bk.schedule_index import ReservationIndex
 from bk.scheduler import add_booking
 from bk.service import submit_cancellation
 from bk.storage import LedgerStore
+from gpu_isolation import isolate_from_live_gpus
 from bk.tui import (
     AddPreview,
     BAR_CHAR,
@@ -150,6 +151,7 @@ class TuiAddPreviewTests(unittest.TestCase):
         )
 
     def setUp(self):
+        isolate_from_live_gpus(self)
         self.config = Config(data_dir=Path("/tmp/bk-tui-test"), gpu_count=2, max_shared_users=2)
         self.start = ceil_5m(utc_now() + timedelta(days=1))
         self.end = self.start + timedelta(minutes=30)

@@ -6,6 +6,7 @@ from pathlib import Path
 from bk.config import Config
 from bk.mcp_server import BkMcpBackend, create_mcp_server
 from bk.storage import LedgerStore
+from gpu_isolation import isolate_from_live_gpus
 
 try:
     from mcp.shared.memory import create_connected_server_and_client_session
@@ -18,6 +19,9 @@ except ImportError:
 
 @unittest.skipUnless(MCP_AVAILABLE, "install the mcp extra to run protocol integration tests")
 class McpProtocolIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        isolate_from_live_gpus(self)
+
     async def test_in_memory_client_lists_and_calls_structured_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp) / "data"

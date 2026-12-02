@@ -13,10 +13,12 @@ from bk.mcp_server import BkMcpBackend, _read_tail, main as mcp_main
 from bk.models import Actor, BookingError, BookingRequest
 from bk.scheduler import add_booking
 from bk.storage import LedgerStore
+from gpu_isolation import isolate_from_live_gpus
 
 
 class McpBackendTests(unittest.TestCase):
     def setUp(self):
+        isolate_from_live_gpus(self)
         self.tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.tmp.name) / "data"
         self.config = Config(
