@@ -8,6 +8,7 @@ import os
 import shlex
 import stat
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Optional
 
@@ -60,6 +61,7 @@ def initialize_server(
     cpus: int = 0,
     memory_mb: int = 0,
     no_show_seconds: int = 3600,
+    no_show_exempt_uids: Sequence[int] = (),
     default_mode: str = MODE_SHARED,
 ) -> Path:
     from .config import (
@@ -84,6 +86,7 @@ def initialize_server(
         host_cpu_capacity=cpus,
         host_memory_capacity_mb=memory_mb,
         no_show_grace_seconds=no_show_seconds,
+        no_show_exempt_uids=tuple(no_show_exempt_uids),
         default_mode=default_mode,
     )
     if os.path.lexists(directory):
@@ -112,6 +115,7 @@ def initialize_server(
         "host_cpu_capacity": cpus,
         "host_memory_capacity_mb": memory_mb,
         "no_show_grace_seconds": no_show_seconds,
+        "no_show_exempt_uids": sorted(set(no_show_exempt_uids)),
         "monitor_interval_seconds": DEFAULT_MONITOR_INTERVAL_SECONDS,
         "monitor_rollup_seconds": DEFAULT_MONITOR_ROLLUP_SECONDS,
         "default_mode": default_mode,
@@ -171,6 +175,13 @@ def run_server_cli(argv: list[str]) -> int:
     init.add_argument("--ram", help="declared host memory capacity, e.g. 256g")
     init.add_argument("--no-show-seconds", type=int, default=3600)
     init.add_argument(
+        "--no-show-exempt-uid",
+        type=int,
+        action="append",
+        default=[],
+        help="UID whose reservations are never reclaimed as no-shows (repeatable)",
+    )
+    init.add_argument(
         "--default-mode",
         choices=[MODE_SHARED, MODE_EXCLUSIVE],
         default=MODE_SHARED,
@@ -192,6 +203,7 @@ def run_server_cli(argv: list[str]) -> int:
             cpus=args.cpus,
             memory_mb=parse_memory_mb(args.ram) if args.ram else 0,
             no_show_seconds=args.no_show_seconds,
+            no_show_exempt_uids=args.no_show_exempt_uid,
             default_mode=args.default_mode,
         )
         print(

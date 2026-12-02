@@ -17,6 +17,7 @@ from .timeparse import parse_iso
 
 MAX_RESERVATION_ID_LENGTH = 128
 MAX_USERNAME_LENGTH = 256
+MAX_LABEL_LENGTH = 100
 MAX_EDIT_OPERATIONS_PER_RESERVATION = 256
 MAX_NOTIFICATIONS_PER_RESERVATION = 128
 
@@ -64,6 +65,9 @@ def _validate_reservation(
     username = reservation.get("username")
     if username is not None:
         _bounded_text(username, f"{path}.username", MAX_USERNAME_LENGTH)
+
+    if reservation.get("label") is not None:
+        _bounded_text(reservation["label"], f"{path}.label", MAX_LABEL_LENGTH)
 
     mode = reservation.get("mode")
     if mode not in {MODE_SHARED, MODE_EXCLUSIVE}:

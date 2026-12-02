@@ -2,6 +2,16 @@
 
 All notable changes are documented here. The project follows Semantic Versioning once a public release is published.
 
+## Laboratory fork - 2026-12-02
+
+- Let the broker owner act for another user with `bk --as USER` (status, book,
+  edit, cancel); the broker rejects the request field from any other UID.
+- Add an optional booking `label` (`bk book --label`), shown in place of the owner.
+- Add `no_show_exempt_uids` so a booking bot's own reservations are never
+  reclaimed as no-shows.
+- Render the reservation timeline as a Gantt chart image with
+  `bk timeline --png PATH` (optional `chart` extra, matplotlib).
+
 ## Laboratory fork - 2026-10-14
 
 - Add an explicit rootless broker/monitor service and a protected per-user client

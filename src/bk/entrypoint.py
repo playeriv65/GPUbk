@@ -9,6 +9,16 @@ from . import __version__
 def main(argv: Sequence[str] | None = None) -> int:
     """Start GPUBK without loading the full command tree for version queries."""
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "--as":
+        if len(arguments) < 2 or not arguments[1].strip():
+            print("bk: --as requires a username", file=sys.stderr)
+            return 2
+        import os
+
+        from .identity import ACT_AS_ENV
+
+        os.environ[ACT_AS_ENV] = arguments[1].strip()
+        arguments = arguments[2:]
     if arguments and arguments[0] in {"-V", "--version", "version"}:
         print(f"bk {__version__}")
         return 0

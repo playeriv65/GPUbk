@@ -20,12 +20,17 @@ from typing import Callable, Optional
 
 from .advisor import GpuAdvice, build_gpu_advice
 from .config import Config, load_config
+from .identity import acting_as, actor_for_username
 from .models import Actor, BookingError, BookingRequest, BookingResult, EditRequest
 from .storage import LedgerStore
 from .timeparse import parse_iso, to_iso, utc_now
 
 
 BROKER_SCHEMA_VERSION = "gpubk.broker.v1"
+# Operations the broker owner may perform for another user with `bk --as USER`.
+ACT_AS_OPERATIONS = frozenset(
+    {"ping", "ledger.snapshot", "booking.add", "booking.edit", "booking.cancel"}
+)
 BROKER_MAX_FRAME_BYTES = 1024 * 1024
 BROKER_MAX_CLIENTS = 32
 BROKER_IO_TIMEOUT_SECONDS = 5.0
@@ -286,6 +291,9 @@ class BrokerClient:
             "operation": operation,
             "payload": payload,
         }
+        target = acting_as()
+        if target is not None:
+            request["as_user"] = target
         _validate_socket_leaf(
             self.socket_path,
             expected_uid=self.broker_uid,
@@ -483,11 +491,28 @@ class BrokerServer:
         except (OSError, TimeoutError):
             return
 
+    def _acting_actor(self, target: object, operation: str, actor: Actor) -> Actor:
+        """Let the broker owner (the administrator) act for another user."""
+        if self.config.broker_uid is None or actor.uid != self.config.broker_uid:
+            raise BookingError(
+                "permission denied: only the broker owner may act for others"
+            )
+        if operation not in ACT_AS_OPERATIONS:
+            raise BookingError(
+                f"permission denied: {operation} cannot be done for others"
+            )
+        if not isinstance(target, str) or not target:
+            raise BookingError("as_user must be a username")
+        try:
+            return actor_for_username(target)
+        except ValueError as exc:
+            raise BookingError(str(exc)) from exc
+
     def _dispatch(self, request: dict, actor: Actor, *, pid: int, gid: int) -> object:
         del pid, gid
         _require_keys(
             request,
-            {"schema_version", "request_id", "operation", "payload"},
+            {"schema_version", "request_id", "operation", "payload", "as_user"},
             required={"schema_version", "request_id", "operation", "payload"},
             label="broker request",
         )
@@ -501,6 +526,8 @@ class BrokerServer:
         payload = request.get("payload")
         if not isinstance(operation, str) or not isinstance(payload, dict):
             raise BookingError("broker operation and payload are required")
+        if "as_user" in request:
+            actor = self._acting_actor(request.get("as_user"), operation, actor)
         if operation == "ping":
             _require_keys(payload, set(), label="ping payload")
             return {
@@ -1128,7 +1155,7 @@ def _booking_request_payload(request: BookingRequest) -> dict:
     }
     if request.excluded_gpus is not None:
         payload["excluded_gpus"] = request.excluded_gpus
-    for key in ("host_cpus", "host_memory_mb"):
+    for key in ("host_cpus", "host_memory_mb", "label"):
         value = getattr(request, key)
         if value is not None:
             payload[key] = value
@@ -1163,6 +1190,7 @@ def _decode_booking_request(payload: dict, actor: Actor) -> BookingRequest:
     allowed = {
         "host_cpus",
         "host_memory_mb",
+        "label",
         "count",
         "duration_seconds",
         "start_at",
@@ -1212,6 +1240,7 @@ def _decode_booking_request(payload: dict, actor: Actor) -> BookingRequest:
             "expected_memory_mb",
         ),
         share_units=_optional_integer(payload.get("share_units"), "share_units"),
+        label=_optional_string(payload.get("label"), "label"),
     )
 
 

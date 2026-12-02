@@ -8,6 +8,11 @@ The rootless initializer enables 3600 seconds and a 600-second monitor interval.
 The policy is bound to the ledger; clients cannot override it to bypass admission
 or reclaim another UID's booking.
 
+`no_show_exempt_uids` lists owners that never run GPU work themselves, such as a
+booking bot holding reservations for people it could not map to a UID. Their
+reservations are never observed or reclaimed (retention reason `owner-exempt`);
+`bk server init --no-show-exempt-uid UID` (repeatable) writes the list.
+
 Evidence is stored per reservation and binds its UID, start time, selected GPU
 indices and stable device UUIDs. All reserved devices must have complete,
 trustworthy process observations. The first sample starts an absence window.

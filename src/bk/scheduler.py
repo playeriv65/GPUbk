@@ -17,7 +17,7 @@ from .granularity import (
     is_slot_aligned,
     slot_phrase,
 )
-from .ledger_schema import MAX_EDIT_OPERATIONS_PER_RESERVATION
+from .ledger_schema import MAX_EDIT_OPERATIONS_PER_RESERVATION, MAX_LABEL_LENGTH
 from .host_resources import normalize_host_budget, host_budget_conflict
 from .models import (
     MODE_EXCLUSIVE,
@@ -67,6 +67,7 @@ def add_booking(
         raise BookingError("legacy job digest aliases require job metadata")
     op_id = _normalize_operation_id(request.op_id)
     budget = normalize_host_budget(config, request.host_cpus, request.host_memory_mb)
+    label = normalize_label(request.label)
     expected_memory_mb = _normalize_expected_memory(request.expected_memory_mb)
     share_units = _request_share_units(request.mode, request.share_units, config.max_shared_users)
     if request.mode == MODE_SHARED and config.require_shared_memory and expected_memory_mb is None:
@@ -210,6 +211,8 @@ def add_booking(
             "updated_at": to_iso(now),
         }
         reservation.update(budget)
+        if label is not None:
+            reservation["label"] = label
         if expected_memory_mb is not None:
             reservation["expected_memory_mb"] = expected_memory_mb
         if request.mode == MODE_SHARED:
@@ -2098,6 +2101,18 @@ def _normalize_job_intent(
     }
 
 
+def normalize_label(value: Optional[str]) -> Optional[str]:
+    """Validate the free-text note a booking may carry (shown in place of the owner)."""
+    if value is None:
+        return None
+    normalized = str(value).strip()
+    if not normalized or len(normalized) > MAX_LABEL_LENGTH:
+        raise BookingError(f"label must contain 1-{MAX_LABEL_LENGTH} characters")
+    if any(ord(char) < 32 for char in normalized):
+        raise BookingError("label contains control characters")
+    return normalized
+
+
 def _normalize_operation_id(value: Optional[str]) -> Optional[str]:
     if value is None:
         return None
@@ -2140,6 +2155,7 @@ def _create_operation_signature(
                 for key, value in (
                     ("host_cpus", request.host_cpus),
                     ("host_memory_mb", request.host_memory_mb),
+                    ("label", normalize_label(request.label)),
                 )
                 if value is not None
             },

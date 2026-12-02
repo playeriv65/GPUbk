@@ -84,6 +84,31 @@ class SchedulerModeTests(unittest.TestCase):
             excluded_gpus=excluded_gpus,
         )
 
+    def test_label_is_stored_validated_and_part_of_the_replay_signature(self):
+        labelled = replace(
+            self.request(1001, MODE_SHARED, op_id="label-op"), label="  slack:Alice  "
+        )
+        first = add_booking(self.store, self.config, labelled)
+        self.assertEqual(first.reservation["label"], "slack:Alice")
+        self.assertFalse(add_booking(self.store, self.config, labelled).created)
+        with self.assertRaisesRegex(BookingError, "different write"):
+            add_booking(
+                self.store,
+                self.config,
+                replace(labelled, label="slack:Bob"),
+            )
+        plain = add_booking(
+            self.store, self.config, self.request(1002, MODE_SHARED, op_id="plain-op")
+        )
+        self.assertNotIn("label", plain.reservation)
+        for bad in ("", "x" * 101, "bad\nlabel"):
+            with self.assertRaises(BookingError):
+                add_booking(
+                    self.store,
+                    self.config,
+                    replace(self.request(1003, MODE_SHARED), label=bad),
+                )
+
     def test_administrator_disabled_gpu_is_never_selected(self):
         config = replace(self.config, gpu_count=2, disabled_gpus=(1,))
 

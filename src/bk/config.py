@@ -137,6 +137,7 @@ CONFIG_FILE_KEYS = frozenset(
         "default_host_cpus",
         "default_host_memory_mb",
         "no_show_grace_seconds",
+        "no_show_exempt_uids",
         "default_mode",
     }
 )
@@ -200,6 +201,7 @@ class Config:
     default_host_cpus: int = 1
     default_host_memory_mb: int = 1024
     no_show_grace_seconds: int = 0
+    no_show_exempt_uids: Tuple[int, ...] = ()
     default_mode: str = MODE_SHARED
 
     def __post_init__(self) -> None:
@@ -211,6 +213,11 @@ class Config:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
+        object.__setattr__(
+            self,
+            "no_show_exempt_uids",
+            validate_uid_list(self.no_show_exempt_uids, "no_show_exempt_uids"),
+        )
         for name in ("default_host_cpus", "default_host_memory_mb"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -506,6 +513,15 @@ def validate_optional_gid(value: object, key: str) -> Optional[int]:
     if parsed < 0 or parsed > MAX_UID:
         raise ValueError(f"{key} must be between 0 and {MAX_UID}")
     return parsed
+
+
+def validate_uid_list(value: object, key: str) -> Tuple[int, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{key} must be an array of integer UIDs")
+    result = tuple(validate_optional_uid(item, key) for item in value)
+    return tuple(sorted(set(uid for uid in result if uid is not None)))
 
 
 def validate_gpu_list(value: object, gpu_count: int, key: str) -> Tuple[int, ...]:
@@ -1070,6 +1086,9 @@ def load_config(
         default_host_cpus=_int_value(raw, "default_host_cpus", 1),
         default_host_memory_mb=_int_value(raw, "default_host_memory_mb", 1024),
         no_show_grace_seconds=_nonnegative_int_value(raw, "no_show_grace_seconds", 0),
+        no_show_exempt_uids=validate_uid_list(
+            raw.get("no_show_exempt_uids"), "no_show_exempt_uids"
+        ),
         default_mode=_mode_name_value(raw, "default_mode", MODE_SHARED),
         file_mode=_mode_value(
             raw, "file_mode", DEFAULT_PRIVATE_FILE_MODE, directory=False

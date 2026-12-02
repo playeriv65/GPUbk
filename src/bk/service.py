@@ -119,6 +119,7 @@ def submit_booking(
     advice: Optional[GpuAdvice] = None,
     host_cpus: Optional[int] = None,
     host_memory_mb: Optional[int] = None,
+    label: Optional[str] = None,
 ) -> BookingSubmission:
     mode = resolve_booking_mode(config, mode, share_units)
     generated_at = utc_now()
@@ -175,6 +176,7 @@ def submit_booking(
             actor=actor,
             host_cpus=host_cpus,
             host_memory_mb=host_memory_mb,
+            label=label,
             count=count,
             duration_seconds=duration_seconds,
             start_at=effective_start,
@@ -241,6 +243,7 @@ def submit_booking(
                 actor=actor,
                 host_cpus=host_cpus,
                 host_memory_mb=host_memory_mb,
+                label=label,
                 count=count,
                 duration_seconds=duration_seconds,
                 start_at=effective_start,
@@ -1154,7 +1157,7 @@ def _public_reservation(
     return {
         **{
             key: reservation[key]
-            for key in ("host_cpus", "host_memory_mb")
+            for key in ("host_cpus", "host_memory_mb", "label")
             if key in reservation
         },
         "id": reservation.get("id"),

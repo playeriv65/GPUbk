@@ -117,6 +117,15 @@ class NoShowReclamationTests(unittest.TestCase):
         self.assertIn("transaction_id", logs[-1])
         self.assertEqual(self._reclaim()["reclaimed"], [])
 
+    def test_exempt_owner_is_never_observed_or_reclaimed(self):
+        self.config = replace(self.config, no_show_exempt_uids=(self.actor.uid,))
+        self._history()
+        self.assertEqual(self._reason(), "owner-exempt")
+        self.assertEqual(self._reclaim()["reclaimed"], [])
+        reservation = self.store.load()["reservations"][0]
+        self.assertEqual(reservation["status"], "active")
+        self.assertNotIn("no_show", reservation)
+
     def test_pending_job_reclamation_cancels_claim_but_preserves_specification(self):
         self._seed(managed=True)
         self._history()

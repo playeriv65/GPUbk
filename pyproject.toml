@@ -42,7 +42,8 @@ Companion = "https://github.com/playeriv65/hpc-agent-kit"
 [project.optional-dependencies]
 gpu = ["nvidia-ml-py>=12"]
 mcp = ["mcp>=1.28.1,<2"]
-all = ["nvidia-ml-py>=12", "mcp>=1.28.1,<2"]
+chart = ["matplotlib>=3.8"]
+all = ["nvidia-ml-py>=12", "mcp>=1.28.1,<2", "matplotlib>=3.8"]
 
 [project.scripts]
 bk = "bk.entrypoint:main"

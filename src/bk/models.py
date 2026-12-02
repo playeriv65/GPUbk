@@ -53,6 +53,7 @@ class BookingRequest:
     excluded_gpus: Optional[List[int]] = None
     host_cpus: Optional[int] = None
     host_memory_mb: Optional[int] = None
+    label: Optional[str] = None
 
 
 @dataclass(frozen=True)

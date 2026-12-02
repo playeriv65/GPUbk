@@ -182,6 +182,7 @@ bk g                # show your current GPU, or suggest one
 bk g 4              # inspect a simultaneous 4-GPU recommendation
 bk run -- python train.py
 bk t                # visual terminal timeline
+bk t 48h --png chart.png  # Gantt chart image (needs gpubk[chart])
 bk u                # your usage summary
 ```
 
@@ -201,6 +202,12 @@ never stopped:
 ```bash
 sudo bk admin maintain
 ```
+
+The broker owner may act for another user with `bk --as USER ...` (status,
+book, edit, cancel); the broker rejects `--as` from anyone else. A booking bot
+that relays chat claims uses this together with `--label NAME`, and lists its
+own UID in `no_show_exempt_uids` so bookings it holds for unmapped people are
+not reclaimed as no-shows.
 
 Use `sudo bk admin notice` for a guided announcement without a blackout. Notices
 are archived with their original content and administrator audit metadata rather

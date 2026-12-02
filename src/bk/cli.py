@@ -773,6 +773,9 @@ def _book_command(
         "--cpus", type=int, help="declared host CPU cores for this reservation"
     )
     parser.add_argument("--ram", help="declared host RAM, e.g. 32g")
+    parser.add_argument(
+        "--label", help="free-text note shown in place of the owner (1-100 characters)"
+    )
     args = parser.parse_args(booking_argv)
     mode = resolve_booking_mode(config, mode, args.share)
 
@@ -801,6 +804,7 @@ def _book_command(
         actor,
         host_cpus=args.cpus,
         host_memory_mb=parse_memory_mb(args.ram) if args.ram else None,
+        label=args.label,
         count=args.count,
         duration_seconds=duration_seconds,
         start_at=start_at,
@@ -4573,6 +4577,11 @@ def _short_id(reservation: dict) -> str:
     return str(reservation.get("id", ""))[:8]
 
 
+def _owner_label(reservation: dict) -> str:
+    """Return the booking label when present, otherwise the owner's username."""
+    return str(reservation.get("label") or reservation.get("username", "?"))
+
+
 def _own_active_reservations(store: LedgerStore, actor: Actor) -> List[dict]:
     return [item for item in list_active(store.load()) if int(item.get("uid")) == actor.uid]
 
@@ -4909,6 +4918,7 @@ def _status_command(
     parser = argparse.ArgumentParser(prog="bk timeline" if timeline_only else "bk status")
     if timeline_only:
         parser.add_argument("window_arg", nargs="?", help="display span shorthand, e.g. 8h")
+        parser.add_argument("--png", help="write a Gantt chart image to this path instead")
     parser.add_argument(
         "-f",
         "--from",
@@ -4947,7 +4957,7 @@ def _status_command(
     if window_seconds % step_seconds:
         raise ValueError("--window must be an exact multiple of --step")
     slots = window_seconds // step_seconds
-    if slots > TIMELINE_MAX_SLOTS:
+    if slots > TIMELINE_MAX_SLOTS and not getattr(args, "png", None):
         raise ValueError(
             f"timeline would contain {slots} cells; increase --step or use --step auto "
             f"(maximum {TIMELINE_MAX_SLOTS})"
@@ -4959,7 +4969,23 @@ def _status_command(
         if invalid:
             raise ValueError(f"GPU IDs must be between 0 and {config.gpu_count - 1}")
 
-    if timeline_only:
+    if timeline_only and args.png:
+        from .gantt import render_gantt
+
+        now = utc_now()
+        print(
+            render_gantt(
+                Path(args.png),
+                list_active(store.load(), now),
+                gpus if gpus is not None else list(range(config.gpu_count)),
+                short_model_labels(cached_device_names(config, now)),
+                # Show the last two hours too, so running bookings keep their start.
+                start - timedelta(hours=2) if args.start == "now" else start,
+                window_seconds,
+                now,
+            )
+        )
+    elif timeline_only:
         _print_timeline(config, store, start, window_seconds, step_seconds, gpus)
     else:
         _print_status(
@@ -5182,7 +5208,7 @@ def _print_status(
                     f"  {index:>2} {reservation_id} {mode} "
                     f"{_reservation_slots_column(reservation, config):>5} "
                     f"{_clip_text(gpus, 8):<8} "
-                    f"{_clip_text(str(reservation.get('username', '?')), 12):<12} "
+                    f"{_clip_text(_owner_label(reservation), 12):<12} "
                     f"{_reservation_memory_column(reservation, config, memory_capacities):>12} "
                     f"{_clip_text(str(reservation.get('job', {}).get('status', '-')), 10):<10} "
                     f"{start:%m-%d %H:%M} {end:%m-%d %H:%M} "
@@ -5215,7 +5241,7 @@ def _print_status(
                     f"  {_short_id(reservation)} {reservation['mode']:<9} "
                     f"{_reservation_share_label(reservation, config)}"
                     f"GPU={','.join(map(str, reservation.get('gpus', []))):<7} "
-                    f"{reservation.get('username', '?')} "
+                    f"{_owner_label(reservation)} "
                     f"{format_local_range(reservation['start_at'], reservation['end_at'])}"
                 )
     if show_timeline:

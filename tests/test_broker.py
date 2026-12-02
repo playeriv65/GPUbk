@@ -16,6 +16,7 @@ from bk.broker import (
     BrokerLedgerStore,
     BrokerServer,
     _booking_request_payload,
+    _decode_booking_request,
     _edit_request_payload,
     _ledger_digest,
 )
@@ -97,6 +98,16 @@ class BrokerTests(unittest.TestCase):
         )
         self.assertEqual(_edit_request_payload(excluded_edit)["excluded_gpus"], [])
 
+    def test_label_round_trips_through_the_request_payload(self):
+        actor = Actor(1001, "alice")
+        start = floor_to_slot(utc_now())
+        plain = BookingRequest(actor, 1, 1800, start, "shared")
+        labelled = BookingRequest(actor, 1, 1800, start, "shared", label="slack:Alice")
+        self.assertNotIn("label", _booking_request_payload(plain))
+        payload = _booking_request_payload(labelled)
+        self.assertEqual(payload["label"], "slack:Alice")
+        self.assertEqual(_decode_booking_request(payload, actor).label, "slack:Alice")
+
     def setup_broker(self, root: Path, peer: dict) -> tuple[Config, BrokerServer]:
         data_dir = root / "data"
         data_dir.mkdir(mode=BROKER_DIR_MODE)
@@ -134,6 +145,45 @@ class BrokerTests(unittest.TestCase):
             require_root_config=False,
         )
         return config, server
+
+    def test_broker_owner_may_act_for_another_user_and_nobody_else_may(self):
+        import pwd
+        from unittest import mock
+
+        from bk.identity import ACT_AS_ENV
+
+        other = next(
+            entry for entry in pwd.getpwall() if entry.pw_uid != os.geteuid()
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            peer = {"uid": os.geteuid()}
+            config, server = self.setup_broker(Path(tmp), peer)
+            store = BrokerLedgerStore(config)
+            start = floor_to_slot(utc_now(), config.slot_minutes) + timedelta(
+                minutes=config.slot_minutes
+            )
+            request = BookingRequest(
+                actor=Actor(os.geteuid(), "owner"),
+                count=1,
+                duration_seconds=300,
+                start_at=start,
+                allow_queue=False,
+            )
+            with RunningBroker(server, config.broker_socket):
+                with mock.patch.dict(os.environ, {ACT_AS_ENV: other.pw_name}):
+                    created = add_booking(store, config, request)
+                    self.assertEqual(created.reservation["uid"], other.pw_uid)
+                    self.assertEqual(created.reservation["username"], other.pw_name)
+                    with self.assertRaisesRegex(BookingError, "cannot be done for others"):
+                        BrokerClient(config).call("announcement.publish", {})
+                    cancelled = cancel_booking(
+                        store, created.reservation["id"], Actor(other.pw_uid, other.pw_name)
+                    )
+                    self.assertEqual(cancelled["status"], "cancelled")
+
+                    peer["uid"] = os.geteuid() + 1
+                    with self.assertRaisesRegex(BookingError, "only the broker owner"):
+                        add_booking(store, config, request)
 
     def test_kernel_peer_uid_replaces_spoofed_actor_for_all_writes(self):
         with tempfile.TemporaryDirectory() as tmp:

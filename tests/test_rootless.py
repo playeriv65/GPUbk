@@ -70,6 +70,14 @@ class RootlessDeploymentTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
             self.assertEqual(directory.stat().st_uid, os.getuid())
 
+    def test_initializer_records_no_show_exempt_uids(self):
+        path = self._initialize(no_show_exempt_uids=[4242, 4242, 7])
+        self.assertEqual(load_config(path).no_show_exempt_uids, (7, 4242))
+        self.assertEqual(load_config(self._initialize_again()).no_show_exempt_uids, ())
+
+    def _initialize_again(self):
+        return initialize_server(self.root / "second", gpu_count=2)
+
     def test_initializer_can_set_exclusive_default_mode(self):
         path = self._initialize(default_mode="exclusive")
         self.assertEqual(load_config(path).default_mode, "exclusive")

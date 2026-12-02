@@ -73,6 +73,11 @@ def _authorize_reclaimer(config: Config, actor: Actor) -> bool:
     return False
 
 
+def _exempt(reservation: dict, config: Config) -> bool:
+    """Whether the owner never runs GPU processes itself (for example a booking bot)."""
+    return int(reservation["uid"]) in config.no_show_exempt_uids
+
+
 def _binding(reservation: dict) -> dict:
     return {
         "uid": int(reservation["uid"]),
@@ -154,7 +159,9 @@ def record_no_show_observations(
         observed = 0
         changed = 0
         for reservation in ledger.get("reservations", []):
-            if reservation.get("status") != STATUS_ACTIVE:
+            if reservation.get("status") != STATUS_ACTIVE or _exempt(
+                reservation, config
+            ):
                 continue
             start = parse_iso(reservation["start_at"])
             end = parse_iso(reservation["end_at"])
@@ -240,6 +247,8 @@ def _timestamp(value: object) -> datetime | None:
 def _retention_reason(reservation: dict, config: Config, now: datetime) -> str | None:
     if reservation.get("status") != STATUS_ACTIVE:
         return "not-active"
+    if _exempt(reservation, config):
+        return "owner-exempt"
     start = parse_iso(reservation["start_at"])
     if now < start + timedelta(seconds=_grace_seconds(config)):
         return "within-start-grace"
