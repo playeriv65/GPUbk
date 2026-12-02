@@ -74,6 +74,23 @@ class RootlessDeploymentTests(unittest.TestCase):
         path = self._initialize(default_mode="exclusive")
         self.assertEqual(load_config(path).default_mode, "exclusive")
 
+    def test_server_init_command_accepts_default_mode(self):
+        directory = self.root / "cli-server"
+        with mock.patch("builtins.print"):
+            code = run_server_cli(
+                [
+                    "init",
+                    "--directory",
+                    str(directory),
+                    "--gpu-count",
+                    "2",
+                    "--default-mode",
+                    "exclusive",
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(load_config(directory / "config.json").default_mode, "exclusive")
+
     def test_initialization_never_overwrites_an_existing_directory(self):
         directory = self.root / "server"
         directory.mkdir()

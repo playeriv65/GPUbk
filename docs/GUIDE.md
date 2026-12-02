@@ -93,7 +93,10 @@ bk t                 # use the visual timeline
 
 ## Book GPUs
 
-Shared mode is the default:
+Shared mode is the default unless the server sets `default_mode` to `exclusive`
+(`bk server init --default-mode exclusive`); then plain `bk 2 1h` books exclusive
+and `--share N` or `bk s ...` opts into sharing. `bk agent context` shows the
+effective `policy.default_mode`, and a recommendation echoes `request.mode`.
 
 ```bash
 bk 1 30m                         # one GPU for 30 minutes
@@ -105,6 +108,7 @@ bk s 1 2h -g 3                  # explicit shared mode on GPU 3
 bk 1 1h -e 2,3                  # automatic placement, except GPUs 2 and 3
 bk 2 1h --model "server edition" # two GPUs whose model name contains the text
 bk x 2 4h                        # exclusive mode
+bk x 1 2h --quiet                # exclusive; the GPU is not sampled during the booking
 bk 1 1h -t +30m                 # human-friendly relative time
 bk 1 1h --at "tomorrow 09:00"   # local wall-clock time
 bk 1 1h --start "$(date -d 'tomorrow 20:00' --iso-8601=seconds)"  # exact ISO time
@@ -506,10 +510,24 @@ pass while guarded scheduled commands would remain blocked. On hosts using
 `hidepid` or containerized `/proc`, grant the selected monitor account only the
 administrator-approved process-visibility group needed for attribution; do not
 run the collector as root merely to clear the gap.
-The default cadence is a 2-second sample folded into 60-second records. Set
+The default cadence is a 60-second sample folded into 60-second records. Set
 `monitor_interval_seconds` and `monitor_rollup_seconds` in the trusted config to
 tune this for the server; the rollup must be an exact multiple of the sample
 interval. Command-line `--interval` and `--rollup` values override one run.
+
+A reservation made with `--quiet` (also `bk agent recommend/edit --quiet`, MCP
+`quiet=true`, TUI key `w`, `bk preset save ... --quiet`) is a protected timing
+window. Only its own GPUs are skipped. They get one sample at the start, one every
+`quiet_sample_interval_seconds` (default 1800) and one in the last
+`quiet_final_sample_lead_seconds` (default 60) before the end; all other GPUs are
+sampled normally. `bk st` shows such a GPU as `quiet` with its last sample time;
+`bk agent context` reports `live.status: "quiet"` and `live.last_sample_at`.
+Quiet can be set or cleared only before the reservation starts. The NVML path
+queries devices one by one. If only the `nvidia-smi` fallback is available, it
+cannot query a subset, so in every round where a quiet GPU is protected the
+monitor skips the query for all GPUs and reports them unknown. `--quiet` on `bk
+book` replaces the former `--quiet` output flag, which is now `-q`/`--brief`.
+Managed launches still check the GPU once before a job starts.
 
 Process status is based on the process UID and active reservation:
 `ok`, `wrong-gpu`, `unreserved`, `unknown`, or `system`. Command lines are
@@ -1251,7 +1269,10 @@ socket policy in addition to scheduling settings:
   "worker_claim_timeout_seconds": 30,
   "worker_recovery_grace_seconds": 5,
   "worker_live_guard": true,
-  "monitor_interval_seconds": 2,
+  "monitor_interval_seconds": 60,
+  "quiet_sample_interval_seconds": 1800,
+  "quiet_final_sample_lead_seconds": 60,
+  "default_mode": "shared",
   "monitor_rollup_seconds": 60,
   "monitor_uid": 991,
   "broker_socket": "/run/gpubk/broker.sock",

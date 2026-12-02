@@ -98,6 +98,7 @@ bk 1 1h -s 2                    # 每张卡申请 2 个整数 shared slot
 bk s 1 2h -g 3                  # 显式 shared，固定 GPU 3
 bk 1 1h -e 2,3                  # 自动调度，但排除 GPU 2、3
 bk x 2 4h                        # exclusive 排他预约
+bk x 1 2h --quiet                # 独占且预约期间不采样该 GPU（计时实验）
 bk 1 1h -t +30m                 # 30 分钟后，当地时间
 bk 1 1h --at "tomorrow 09:00"  # 明天 09:00
 bk 1 1h --start "$(date -d 'tomorrow 20:00' --iso-8601=seconds)"  # 精确 ISO 时间
@@ -426,7 +427,7 @@ monitor 还会原子更新一个很小的 `usage/collector.json` 心跳。Usage 
 `degraded`，因此受保护定时任务仍无法启动时，启动后的 doctor 验收也不会误报成功。
 若主机使用 `hidepid` 或容器化 `/proc`，只把管理员批准的进程可见组授予 monitor 账号；
 不要为了消除该缺口而直接让采集器以 root 运行。
-默认每 2 秒采样，并折叠为 60 秒记录。管理员可在可信配置中调整
+默认每 60 秒采样，并折叠为 60 秒记录。管理员可在可信配置中调整
 `monitor_interval_seconds` 与 `monitor_rollup_seconds`；聚合窗口必须是采样间隔的
 整数倍。命令行 `--interval`、`--rollup` 只覆盖本次运行。
 
@@ -1076,7 +1077,10 @@ enable 链接。GPUBK 负责安全写入和恢复 unit 文件；部署步骤仍�
   "worker_claim_timeout_seconds": 30,
   "worker_recovery_grace_seconds": 5,
   "worker_live_guard": true,
-  "monitor_interval_seconds": 2,
+  "monitor_interval_seconds": 60,
+  "quiet_sample_interval_seconds": 1800,
+  "quiet_final_sample_lead_seconds": 60,
+  "default_mode": "shared",
   "monitor_rollup_seconds": 60,
   "monitor_uid": 991,
   "broker_socket": "/run/gpubk/broker.sock",

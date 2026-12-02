@@ -44,7 +44,7 @@ root-owned explicit configuration and matching numeric `monitor_uid`.
 Applied `bk u maintain --yes` and `bk u migrate --yes` operations require that
 same UID; their dry-run forms remain read-only.
 
-The bundled monitor samples every 2 seconds and emits 60-second rollups by
+The bundled monitor samples every 60 seconds and emits 60-second rollups by
 default. `monitor_interval_seconds` and `monitor_rollup_seconds` are versioned
 configuration fields with `BK_MONITOR_INTERVAL_SECONDS` and
 `BK_MONITOR_ROLLUP_SECONDS` overrides. A rollup must be at least one sample long
@@ -75,8 +75,11 @@ a current monitor replaces it. `process_identity_gap` is empty on an idle GPU;
 it becomes populated only when process telemetry is unavailable or a currently
 observed process cannot be attributed.
 Each heartbeat device may carry an additive `device_name` (printable ASCII, at most 128
-characters) beside its UUID. It is retained while sampling is paused, so model-filtered
-booking (`--model`) reads it from the cached identity and never from a live sample. A
+characters) beside its UUID. It is retained for GPUs that are not sampled during a quiet
+reservation, so model-filtered booking (`--model`) reads it from the cached identity and
+never from a live sample. A GPU in a quiet window is reported with `identity_only: true`,
+`quiet: true` and `last_sampled_at` (its latest sparse check, or `null` before the first);
+this deliberate gap does not make the collector `degraded`. A
 device without `device_name` has an unknown model and is not eligible for a model filter.
 `clock-skew`, `invalid`, and `incompatible` remain explicit rather than being
 treated as fresh data. A fresh heartbeat covering a different number of GPUs

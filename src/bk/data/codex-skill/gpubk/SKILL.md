@@ -18,7 +18,12 @@ them. Keep current reservation state in the service, not in remembered chat fact
 Pass `--gpu 1` (or `gpus=[1]` with MCP). The positional `1` in `bk 1 1h`
 is a GPU **count**. Before booking a requested index, inspect context and recommend
 that exact index; report a conflict rather than silently selecting another device.
-Use exclusive mode for benchmark and performance measurements.
+Use exclusive mode for benchmark and performance measurements, and add `--quiet`
+(MCP: `quiet=true`) for timing runs: the monitor then does not sample those GPUs during
+the booking except at the start, periodically and in the last minute. Context policy shows
+the server `default_mode`; when it is `exclusive`, a booking without `--share` is exclusive,
+and a recommendation echoes the effective `request.mode`. A GPU in a quiet window has
+`live.status: "quiet"` with `live.last_sample_at`; never read it as idle.
 
 There are two first-class ways to choose devices. Default to the first unless the
 user names a device index.
@@ -32,7 +37,7 @@ user names a device index.
    Combining `--gpu` with a conflicting `--model` is an error.
 
 Model names come from the monitor's cached device identity, so the filter works while
-sampling is paused during an exclusive reservation.
+sampling is skipped for a quiet reservation.
 
 Declare host CPU and RAM budgets when the workload needs them: `--cpus 8
 --ram 32g` on booking, `bk agent recommend`, and `bk agent edit`. In MCP,

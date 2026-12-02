@@ -62,16 +62,23 @@ CPU and host RAM budgets are declarations checked atomically against the host
 calendar, including renewal. They are not cgroup limits. Rootless defaults use
 one CPU and 1 GiB RAM for omitted budgets when those capacities are enabled.
 
-The monitor can reclaim bookings after one hour of consecutive trustworthy
-evidence that the owner never started using the reserved GPUs. A living GPU
-process counts as use even at zero utilization. Missing, stale or ambiguous
-evidence retains the booking; reclamation never kills another user's process.
+The monitor samples every GPU once a minute and can reclaim bookings after one
+hour of consecutive trustworthy evidence that the owner never started using the
+reserved GPUs. A living GPU process counts as use even at zero utilization.
+Missing, stale or ambiguous evidence retains the booking; reclamation never
+kills another user's process.
 
-The rootless initializer pauses periodic GPU queries during active exclusive
-windows, while retaining cached stable device identities. Pending managed jobs
-can still collect no-show evidence before launch. Paused windows cannot prove
-manual no-shows, so these reservations are retained until normal expiry.
-Use managed launches for timing and keep other diagnostic samplers separate.
+An exclusive booking does not pause sampling. A booking made with `--quiet`
+(`bk x 1 2h --quiet`) protects its own GPUs for timing runs: they are sampled
+only at the start, every 30 minutes and in the last minute before the end, and
+every other GPU keeps the normal cadence. A quiet no-show is reclaimed after
+about the same hour. `bk st` and `bk agent context` show such a GPU as `quiet`
+with the time of its last sample, never as idle. Intervals are server settings
+(`quiet_sample_interval_seconds`, `quiet_final_sample_lead_seconds`); see
+[reclamation](docs/RECLAIM.md).
+
+`bk server init --default-mode exclusive` makes plain `bk 2 1h` book exclusive;
+`--share N` (or `bk s ...`) then opts into sharing. The default is `shared`.
 
 See [rootless deployment](docs/ROOTLESS.md), [Bash integration](docs/SHELL.md)
 and [reclamation](docs/RECLAIM.md). See [validation evidence](docs/VALIDATION.md).
@@ -172,6 +179,7 @@ bk                 # status and interactive prompt
 bk 1 30m           # reserve one GPU for 30 minutes
 bk 2 1h30m 12g     # two GPUs, 90 minutes, 12 GiB per GPU
 bk x 1 2h           # exclusive reservation
+bk x 1 2h --quiet   # exclusive, GPUs not sampled during the booking
 bk a                # guided reservation
 bk l                # list your reservations
 bk g                # show your current GPU, or suggest one

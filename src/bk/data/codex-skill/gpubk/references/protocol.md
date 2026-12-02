@@ -46,7 +46,7 @@ Recommendation fields:
   case-insensitively, and combines with `exclude_gpus`. A fixed GPU list that includes a
   non-matching device is an error, as is a model that matches no enabled GPU; the error lists the
   distinct model names present. Names come from the monitor's cached device identity, so a device
-  with an unknown name is never eligible and the filter works while sampling is paused.
+  with an unknown name is never eligible and the filter works while a quiet reservation suspends sampling.
   The recommendation `request.model` echoes the filter and `capabilities.request_gpu_model_filter`
   advertises support.
 - `available`: whether the requested semantics have a legal slot.

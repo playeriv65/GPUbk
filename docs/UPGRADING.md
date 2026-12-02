@@ -1,5 +1,21 @@
 # Upgrading GPUBK
 
+## Quiet reservations and server defaults
+
+- `monitor_pause_on_exclusive` was removed. A configuration that still contains it
+  fails to load with a message to delete the key; exclusive bookings no longer
+  pause sampling. Use `--quiet` on the reservation instead.
+- `monitor_interval_seconds` now defaults to 60 (was 2; rootless init wrote 10).
+  An explicit value in the configuration is unchanged. Collector freshness scales
+  with it: the heartbeat is `max(10, interval, min(60, rollup))` seconds and a
+  heartbeat is stale after `max(30, 3 * heartbeat)` seconds (180 s by default).
+  No-show evidence tolerates a gap of one interval plus 1.5 intervals of jitter.
+- New settings: `quiet_sample_interval_seconds` (1800), `quiet_final_sample_lead_seconds`
+  (60) and `default_mode` (`shared` or `exclusive`, default `shared`).
+- `bk book --quiet` now sets the quiet reservation flag. The former output flag
+  `-q/--quiet` is `-q/--brief`.
+- A reservation record gains an optional boolean `quiet`; older ledgers load unchanged.
+
 ## Routine upgrade for `/opt/gpubk`
 
 The recommended shared-server layout keeps code in `/opt/gpubk`, trusted
