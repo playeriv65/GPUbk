@@ -1,4 +1,4 @@
-"""CPU-only tests for the lab fork's no-show safety policy."""
+"""CPU-only tests for the lab fork's idle-reclamation safety policy."""
 
 import json
 import os
@@ -168,38 +168,61 @@ class NoShowReclamationTests(unittest.TestCase):
         self._observe(130)
         self.assertEqual(self._reclaim(130)["reclaimed"], ["reservation-1"])
 
-    def test_zero_utilization_with_a_live_owner_process_is_use(self):
-        process = GpuProcessSnapshot(
+    def _owner_process(self):
+        return GpuProcessSnapshot(
             pid=12345,
             uid=self.actor.uid,
             host_start_id="boot:12345:100",
             gpu_memory_mb=0,
             sm_utilization_percent=0,
         )
-        self._observe(
-            0, [replace(self.devices[0], processes=(process,), utilization_percent=0)]
-        )
-        self._history(start=10, end=80)
-        self.assertEqual(self._reason(80), "ever-started")
 
-    def test_observed_use_is_sticky_across_device_edits_and_monitor_restarts(self):
-        process = GpuProcessSnapshot(
-            pid=10, uid=self.actor.uid, host_start_id="boot:10:200"
+    def test_zero_utilization_with_a_live_owner_process_is_use(self):
+        busy = [
+            replace(
+                self.devices[0],
+                processes=(self._owner_process(),),
+                utilization_percent=0,
+            )
+        ]
+        for second in range(0, 81, 10):
+            self._observe(second, busy)
+        self.assertEqual(self._reason(80), "owner-process-observed")
+
+    def test_idle_period_after_use_is_reclaimed(self):
+        busy = [replace(self.devices[0], processes=(self._owner_process(),))]
+        for second in range(0, 31, 10):
+            self._observe(second, busy)
+        self._history(start=40, end=90)
+        self.assertEqual(self._reason(90), "insufficient-absence-history")
+        self._observe(100)
+        self.assertEqual(self._reclaim(100)["reclaimed"], ["reservation-1"])
+
+    def test_owner_process_resets_the_idle_window(self):
+        self._history(end=50)
+        self._observe(
+            60, [replace(self.devices[0], processes=(self._owner_process(),))]
         )
-        self._observe(0, [replace(self.devices[0], processes=(process,))])
-        self._update(lambda item: item.update(gpus=[1]))
-        self._history(start=100, end=160)
-        self.assertEqual(self._reason(160), "ever-started")
+        self._history(start=70, end=120)
+        self.assertEqual(self._reason(120), "insufficient-absence-history")
+        self._observe(130)
+        self.assertEqual(self._reclaim(130)["reclaimed"], ["reservation-1"])
 
     def test_claimed_running_and_uncertain_jobs_are_never_reclaimed(self):
-        for status in ("claimed", "running", "uncertain", "succeeded"):
+        for status in ("claimed", "running", "uncertain"):
             with self.subTest(status=status):
                 self._seed(managed=True)
                 self._history()
                 self._update(
                     lambda item, status=status: item["job"].update(status=status)
                 )
-                self.assertEqual(self._reason(), "job-started-or-claimed")
+                self.assertEqual(self._reason(), "job-active")
+
+    def test_finished_job_does_not_hold_an_idle_reservation(self):
+        self._seed(managed=True)
+        self._history()
+        self._update(lambda item: item["job"].update(status="succeeded"))
+        self.assertEqual(self._reclaim()["reclaimed"], ["reservation-1"])
 
     def test_pending_job_with_any_durable_launch_marker_is_retained(self):
         for key in (
@@ -217,7 +240,7 @@ class NoShowReclamationTests(unittest.TestCase):
                         {key: 123 if key == "runner_pid" else "marker"}
                     )
                 )
-                self.assertEqual(self._reason(), "job-started-or-claimed")
+                self.assertEqual(self._reason(), "job-active")
 
     def test_ambiguous_and_inferred_container_identity_blocks_absence(self):
         for source in ("host", "container-ambiguous", "container-reservation"):
@@ -277,7 +300,7 @@ class NoShowReclamationTests(unittest.TestCase):
         )
         self._observe(60, [replace(self.devices[0], processes=(process,))])
         self._observe(50)
-        self.assertEqual(self._reason(), "ever-started")
+        self.assertEqual(self._reason(), "owner-process-observed")
 
     def test_disabled_policy_never_collects_or_reclaims(self):
         self.config = replace(self.config, no_show_grace_seconds=0)

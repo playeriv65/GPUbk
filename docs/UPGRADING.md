@@ -16,8 +16,9 @@
   stale after `max(30, 3 * heartbeat)` seconds (1800 s by default). No-show
   evidence tolerates a gap of 2.5 intervals (1500 s) and is reclaimed only from a
   sample at most 2.5 intervals old.
-- A no-show is reclaimed one grace period (3600 s) after the first sample that
-  follows its start: 60 to 70 minutes after the start at the default cadence.
+- A booking is reclaimed after one grace period (3600 s) of samples without an
+  owner process, including after earlier use. Evidence recorded by older versions
+  is discarded on upgrade, so every idle window starts again.
 - `bk st` prints `monitor: last sample ...` and `bk agent context` reports
   `policy.monitoring.last_sample`; monitor data can be up to one interval old.
 - New setting `default_mode` (`shared` or `exclusive`, default `shared`;

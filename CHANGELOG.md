@@ -9,6 +9,8 @@ All notable changes are documented here. The project follows Semantic Versioning
 - Add an optional booking `label` (`bk book --label`), shown in place of the owner.
 - Add `no_show_exempt_uids` so a booking bot's own reservations are never
   reclaimed as no-shows.
+- Reclaim a booking after one hour without owner processes even if it was used
+  earlier; active managed jobs still hold it (evidence format version 2).
 - Render the reservation timeline as a Gantt chart image with
   `bk timeline --png PATH` (optional `chart` extra, matplotlib).
 

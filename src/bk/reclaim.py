@@ -1,7 +1,9 @@
-"""Lab fork addition: conservative no-show reclamation without process signals.
+"""Lab fork addition: reclaim reservations idle for one grace period, without signals.
 
-Evidence is collected from the monitor's existing snapshots. A low utilization
-reading alone never establishes absence, and incomplete telemetry fails closed.
+A reservation is reclaimed once none of its owner's processes has been seen on its
+GPUs for ``no_show_grace_seconds``, whether or not it was used earlier. Evidence is
+collected from the monitor's existing snapshots. A low utilization reading alone
+never establishes absence, and incomplete telemetry fails closed.
 """
 
 from __future__ import annotations
@@ -14,7 +16,10 @@ from .config import Config
 from .gpu import GpuSnapshot, has_process_telemetry, has_stable_device_identifier
 from .models import (
     JOB_CANCELLED,
+    JOB_CLAIMED,
     JOB_PENDING,
+    JOB_RUNNING,
+    JOB_UNCERTAIN,
     STATUS_ACTIVE,
     STATUS_CANCELLED,
     Actor,
@@ -25,7 +30,7 @@ from .storage import LedgerStore
 from .timeparse import parse_iso, to_iso, utc_now
 from .usage import GPU_LIVE_BUSY, assess_gpu_live_states
 
-EVIDENCE_VERSION = 1
+EVIDENCE_VERSION = 2
 # Launch markers must be checked together with job state under the ledger lock.
 LAUNCH_MARKERS = (
     "claimed_at",
@@ -86,13 +91,15 @@ def _binding(reservation: dict) -> dict:
     }
 
 
-def _job_has_started(reservation: dict) -> bool:
+def _job_is_active(reservation: dict) -> bool:
+    """A managed job that is claimed, running or uncertain, or pending with a launch marker."""
     job = reservation.get("job")
     if not isinstance(job, dict):
         return False
-    return job.get("status") != JOB_PENDING or any(
-        job.get(key) for key in LAUNCH_MARKERS
-    )
+    status = job.get("status")
+    if status in (JOB_CLAIMED, JOB_RUNNING, JOB_UNCERTAIN):
+        return True
+    return status == JOB_PENDING and any(job.get(key) for key in LAUNCH_MARKERS)
 
 
 def _snapshot_absence(
@@ -146,8 +153,7 @@ def record_no_show_observations(
 ) -> dict:
     """Persist one sample of proof; this function does not sample or reclaim GPUs.
 
-    A telemetry gap resets the absence window. Observed use and durable launch
-    markers are sticky for the reservation, including across monitor restarts.
+    A telemetry gap or an observed owner process resets the absence window.
     """
     if _grace_seconds(config) == 0:
         return {"observed": 0, "changed": 0, "disabled": True}
@@ -175,29 +181,14 @@ def record_no_show_observations(
                 previous.get("version") == EVIDENCE_VERSION
                 and previous.get("binding") == binding
             )
-            if previous_valid and previous.get("ever_started"):
-                # A used reservation can never become a no-show. Avoid repeated
-                # ledger writes for running experiments and preserve this fact.
-                continue
-            ever_started = bool(previous.get("ever_started")) or _job_has_started(
-                reservation
-            )
-            absent, owner_use, reason, identities = _snapshot_absence(
+            absent, _owner_use, reason, identities = _snapshot_absence(
                 reservation, snapshots
             )
-            ever_started = ever_started or owner_use
             previous_at = (
                 _timestamp(previous.get("last_observed_at")) if previous_valid else None
             )
             if previous_at is not None and sampled_at <= previous_at:
-                # An out-of-order sample must not overwrite newer trusted proof.
-                if ever_started and not previous.get("ever_started"):
-                    reservation["no_show"] = {
-                        **previous,
-                        "ever_started": True,
-                        "reason": "ever-started",
-                    }
-                    changed += 1
+                # An out-of-order sample must not overwrite newer trusted evidence.
                 continue
             consecutive = (
                 previous_at is not None
@@ -219,8 +210,7 @@ def record_no_show_observations(
                 "sample_count": int(previous.get("sample_count", 0)) + 1
                 if consecutive
                 else 1,
-                "ever_started": ever_started,
-                "reason": "ever-started" if ever_started else reason,
+                "reason": reason,
             }
             if evidence != previous:
                 reservation["no_show"] = evidence
@@ -254,15 +244,13 @@ def _retention_reason(reservation: dict, config: Config, now: datetime) -> str |
         return "within-start-grace"
     if parse_iso(reservation["end_at"]) <= now:
         return "reservation-ended"
-    if _job_has_started(reservation):
-        return "job-started-or-claimed"
+    if _job_is_active(reservation):
+        return "job-active"
     evidence = reservation.get("no_show")
     if not isinstance(evidence, dict) or evidence.get("version") != EVIDENCE_VERSION:
         return "missing-evidence"
     if evidence.get("binding") != _binding(reservation):
         return "evidence-binding-changed"
-    if evidence.get("ever_started"):
-        return "ever-started"
     if evidence.get("reason") != "absent":
         return str(evidence.get("reason", "absence-unverified"))
     identities = evidence.get("device_uuids")
@@ -287,7 +275,7 @@ def reclaim_no_shows(
     *,
     now: datetime | None = None,
 ) -> dict:
-    """Reclaim verified no-shows once, atomically with worker claims and edits.
+    """Reclaim verified idle reservations once, atomically with worker claims and edits.
 
     This never signals a process or removes a job specification. Pending jobs
     become cancelled, preventing later worker claims after capacity is released.
@@ -319,7 +307,7 @@ def reclaim_no_shows(
             if isinstance(job, dict):
                 job["status"] = JOB_CANCELLED
                 job["finished_at"] = to_iso(current)
-                job["message"] = "no-show reclaimed after verified absence"
+                job["message"] = "reclaimed after a verified idle period"
             reservation_id = str(reservation["id"])
             reclaimed.append(reservation_id)
             logs.append(
@@ -334,7 +322,7 @@ def reclaim_no_shows(
                     "start_at": reservation["start_at"],
                     "end_at": reservation["end_at"],
                     "result": "ok",
-                    "message": "reclaimed after continuous verified absence; no process was signalled",
+                    "message": "reclaimed after a verified idle period; no process was signalled",
                 }
             )
         result = {"reclaimed": reclaimed, "retained": retained, "disabled": False}

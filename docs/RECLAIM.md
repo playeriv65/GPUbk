@@ -1,4 +1,4 @@
-# Reclaim reservations that never started
+# Reclaim idle reservations
 
 This laboratory extension uses the monitor's existing GPU snapshots. It does not
 launch another driver sampler, signal processes or remove private command specs.
@@ -22,24 +22,26 @@ Missing devices, changed identities, unknown or ambiguous process ownership, an
 invisible busy device, stale telemetry or a collector restart gap reset or block
 the proof.
 
-Any observed owner process counts as use even at zero utilization. Once a
-reservation has started, the evidence remains marked as started; a later idle
-period never becomes a no-show. Worker claims, launch/PID markers and non-pending
-job states also block reclamation.
+Any observed owner process counts as use even at zero utilization and resets
+the absence window; the booking becomes reclaimable again only after a new full
+window without the owner's processes, whether or not it was used earlier.
+Claimed, running or uncertain managed jobs, and pending jobs with a launch marker,
+also hold the booking; a finished job does not.
 
 A reservation is reclaimable only when, judged under the ledger lock, all of
 these hold (`reclaim.py` `_retention_reason`):
 
 - it started at least `no_show_grace_seconds` ago;
-- no worker claim, launch marker or non-pending job state exists;
+- no managed job is claimed, running, uncertain or pending with a launch marker;
 - the absence window spans at least `no_show_grace_seconds` (`last - absent_since`);
 - the last sample is at most 2.5 monitor intervals old (1500 s by default), so the
   decision is made right after the sample that completes the proof and never on
   an older sample.
 
 With grace 3600 s and a 600 s interval the first sample falls within 10 minutes
-after the start and the window needs 3600 s of samples, so a no-show is reclaimed
-60 to 70 minutes after its start (plus loop jitter). One missed round keeps the
+after the start and the window needs 3600 s of samples, so a booking that is never
+used is reclaimed 60 to 70 minutes after its start, and one whose processes stop is
+reclaimed 60 to 70 minutes after they stop (plus loop jitter). One missed round keeps the
 window; a longer gap restarts it and the booking is retained for at least another
 grace interval. Missing, stale or ambiguous evidence always retains the booking.
 Reclamation never signals a process.

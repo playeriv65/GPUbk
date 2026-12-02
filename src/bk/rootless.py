@@ -179,7 +179,7 @@ def run_server_cli(argv: list[str]) -> int:
         type=int,
         action="append",
         default=[],
-        help="UID whose reservations are never reclaimed as no-shows (repeatable)",
+        help="UID whose reservations are never reclaimed when idle (repeatable)",
     )
     init.add_argument(
         "--default-mode",

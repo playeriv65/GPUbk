@@ -67,12 +67,12 @@ default 600), including during exclusive bookings: NVML sampling at this rate wa
 measured to have no effect on GPU timing. `bk st` and `bk agent context` show the
 time of the last sample, so data read between rounds can be up to 10 minutes old.
 
-The monitor can reclaim bookings after one hour of consecutive trustworthy
-evidence that the owner never started using the reserved GPUs. A living GPU
-process counts as use even at zero utilization. Missing, stale or ambiguous
-evidence retains the booking; reclamation never kills another user's process.
-A no-show is reclaimed one hour after the first sample that follows its start,
-that is 60 to 70 minutes after the start. See [reclamation](docs/RECLAIM.md).
+The monitor reclaims a booking once its GPUs have shown none of the owner's
+processes for one hour of consecutive trustworthy samples, whether or not the
+owner used them earlier. A living GPU process counts as use even at zero
+utilization, and an active managed job holds its booking. Missing, stale or
+ambiguous evidence retains the booking; reclamation never kills another user's
+process. See [reclamation](docs/RECLAIM.md).
 
 `bk server init --default-mode exclusive` makes plain `bk 2 1h` book exclusive;
 `--share N` (or `bk s ...`) then opts into sharing. The default is `shared`.
