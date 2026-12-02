@@ -9,7 +9,8 @@ from typing import Iterable, Mapping, Optional, Sequence
 from .timeparse import parse_iso
 
 MODE_COLORS = {"exclusive": "#3b6fd8", "shared": "#3aa76d"}
-ROW_HEIGHT = 0.7
+ROW_HEIGHT = 0.8
+FONT_SIZE = 13
 
 
 def render_gantt(
@@ -37,7 +38,8 @@ def render_gantt(
     local_start = start.astimezone()
     end = local_start + timedelta(seconds=window_seconds)
     rows = {gpu: position for position, gpu in enumerate(gpus)}
-    figure, axes = plt.subplots(figsize=(14, 0.55 * len(gpus) + 1.6), dpi=220)
+    labels: list[tuple[float, float, int, str]] = []
+    figure, axes = plt.subplots(figsize=(9, 0.62 * len(gpus) + 1.4), dpi=220)
     for reservation in reservations:
         bar_start = max(parse_iso(reservation["start_at"]).astimezone(), local_start)
         bar_end = min(parse_iso(reservation["end_at"]).astimezone(), end)
@@ -59,29 +61,24 @@ def render_gantt(
                 edgecolor="white",
                 linewidth=1,
             )
-            axes.text(
-                left + width / 2,
-                rows[gpu],
-                owner,
-                ha="center",
-                va="center",
-                fontsize=8,
-                color="white",
-                clip_on=True,
-            )
+            labels.append((left, width, rows[gpu], owner))
     axes.axvline(mdates.date2num(now.astimezone()), color="#d43c3c", linewidth=1.5)
     axes.set_yticks(range(len(gpus)))
     axes.set_yticklabels(
-        [f"GPU {gpu}  {model_labels.get(gpu, '')}".rstrip() for gpu in gpus], fontsize=9
+        [
+            f"GPU {gpu}  {_short_model(model_labels.get(gpu, ''))}".rstrip()
+            for gpu in gpus
+        ],
+        fontsize=FONT_SIZE,
     )
     axes.set_ylim(len(gpus) - 0.5, -0.5)
     axes.set_xlim(mdates.date2num(local_start), mdates.date2num(end))
     axes.xaxis.set_major_formatter(
-        mdates.DateFormatter("%a %H:%M", tz=local_start.tzinfo)
+        mdates.DateFormatter("%a\n%H:%M", tz=local_start.tzinfo)
     )
     axes.xaxis.set_major_locator(
         mdates.HourLocator(
-            interval=max(1, window_seconds // 3600 // 12), tz=local_start.tzinfo
+            interval=max(1, window_seconds // 3600 // 6), tz=local_start.tzinfo
         )
     )
     axes.grid(axis="x", color="#e5e5e5")
@@ -95,19 +92,44 @@ def render_gantt(
         handles,
         list(MODE_COLORS),
         loc="upper right",
-        fontsize=8,
+        fontsize=FONT_SIZE - 1,
         frameon=False,
-        bbox_to_anchor=(1, 1.12),
+        bbox_to_anchor=(1, 1.1),
         ncol=2,
     )
     axes.set_title(
         title or f"GPU reservations, updated {now.astimezone():%m-%d %H:%M}",
         loc="left",
-        fontsize=11,
+        fontsize=FONT_SIZE + 1,
     )
+    axes.tick_params(axis="x", labelsize=FONT_SIZE - 1)
     figure.autofmt_xdate(rotation=0, ha="center")
     figure.tight_layout()
+    _place_labels(figure, axes, labels)
     path = Path(path)
     figure.savefig(path, format="png")
     plt.close(figure)
     return path
+
+
+def _short_model(label: str) -> str:
+    """First word of the model label ("Max-Q Workstation" -> "Max-Q")."""
+    return label.split()[0] if label.strip() else ""
+
+
+def _place_labels(figure, axes, labels) -> None:
+    """Write each owner inside its bar, or beside it when the bar is too short."""
+    x_min, x_max = axes.get_xlim()
+    axes_width_px = axes.get_window_extent().width
+    char_px = FONT_SIZE * 0.62 * figure.dpi / 72
+    for left, width, row, owner in labels:
+        text_px = len(owner) * char_px + 8
+        if width / (x_max - x_min) * axes_width_px >= text_px:
+            x, align, color = left + width / 2, "center", "white"
+        elif left + width + text_px / axes_width_px * (x_max - x_min) <= x_max:
+            x, align, color = left + width, "left", "#222222"
+            owner = f" {owner}"
+        else:
+            x, align, color = left, "right", "#222222"
+            owner = f"{owner} "
+        axes.text(x, row, owner, ha=align, va="center", fontsize=FONT_SIZE, color=color)
