@@ -94,7 +94,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.job_log_max_mb, 64)
             self.assertEqual(config.job_log_total_max_mb, 4096)
             self.assertEqual(config.worker_recovery_grace_seconds, 5.0)
-            self.assertEqual(config.monitor_interval_seconds, 2.0)
+            self.assertEqual(config.monitor_interval_seconds, 60.0)
             self.assertEqual(config.monitor_rollup_seconds, 60)
             self.assertEqual(config.tui_refresh_seconds, 1.0)
             self.assertIsNone(config.monitor_uid)
@@ -857,6 +857,39 @@ class ConfigTests(unittest.TestCase):
                     "unknown config key 'max_share_users'.*max_shared_users",
                 ):
                     load_config()
+
+    def test_removed_pause_on_exclusive_key_fails_with_instruction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                json.dumps({"monitor_pause_on_exclusive": True}), encoding="utf-8"
+            )
+            path.chmod(0o600)
+
+            with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
+                with self.assertRaisesRegex(
+                    ValueError, "monitor_pause_on_exclusive was removed.*--quiet"
+                ):
+                    load_config()
+
+    def test_quiet_and_default_mode_options_have_defaults_and_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Config(Path(tmp))
+            self.assertEqual(config.monitor_interval_seconds, 60.0)
+            self.assertEqual(config.quiet_sample_interval_seconds, 1800)
+            self.assertEqual(config.quiet_final_sample_lead_seconds, 60)
+            self.assertEqual(config.default_mode, "shared")
+            with self.assertRaises(ValueError):
+                Config(Path(tmp), default_mode="auto")
+            with self.assertRaises(ValueError):
+                Config(Path(tmp), quiet_sample_interval_seconds=0)
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                json.dumps({"default_mode": "exclusive"}), encoding="utf-8"
+            )
+            path.chmod(0o600)
+            with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
+                self.assertEqual(load_config().default_mode, "exclusive")
 
     def test_config_version_is_optional_but_newer_versions_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -60,11 +60,19 @@ class RootlessDeploymentTests(unittest.TestCase):
         self.assertEqual(config.host_cpu_capacity, 8)
         self.assertEqual(config.host_memory_capacity_mb, 64000)
         self.assertEqual(config.no_show_grace_seconds, 3600)
-        self.assertGreaterEqual(config.monitor_interval_seconds, 10)
+        self.assertEqual(config.monitor_interval_seconds, 60)
+        self.assertEqual(config.default_mode, "shared")
+        self.assertNotIn(
+            "monitor_pause_on_exclusive", json.loads(path.read_text(encoding="utf-8"))
+        )
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
         for directory in (path.parent, config.data_dir, config.broker_socket.parent):
             self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
             self.assertEqual(directory.stat().st_uid, os.getuid())
+
+    def test_initializer_can_set_exclusive_default_mode(self):
+        path = self._initialize(default_mode="exclusive")
+        self.assertEqual(load_config(path).default_mode, "exclusive")
 
     def test_initialization_never_overwrites_an_existing_directory(self):
         directory = self.root / "server"

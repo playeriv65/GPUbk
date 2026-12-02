@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from .models import BookingError
+from .models import MODE_EXCLUSIVE, MODE_SHARED, BookingError
 from .userdirs import xdg_user_directory
 
 
@@ -60,8 +60,15 @@ def initialize_server(
     cpus: int = 0,
     memory_mb: int = 0,
     no_show_seconds: int = 3600,
+    default_mode: str = MODE_SHARED,
 ) -> Path:
-    from .config import Config, MAX_GPU_COUNT, _open_trusted_config_parent, load_config
+    from .config import (
+        DEFAULT_MONITOR_INTERVAL_SECONDS,
+        MAX_GPU_COUNT,
+        Config,
+        _open_trusted_config_parent,
+        load_config,
+    )
 
     directory = Path(os.path.abspath(directory.expanduser()))
     if (
@@ -76,6 +83,7 @@ def initialize_server(
         host_cpu_capacity=cpus,
         host_memory_capacity_mb=memory_mb,
         no_show_grace_seconds=no_show_seconds,
+        default_mode=default_mode,
     )
     if os.path.lexists(directory):
         raise BookingError("server directory already exists; choose a new directory")
@@ -103,9 +111,9 @@ def initialize_server(
         "host_cpu_capacity": cpus,
         "host_memory_capacity_mb": memory_mb,
         "no_show_grace_seconds": no_show_seconds,
-        "monitor_interval_seconds": 10,
+        "monitor_interval_seconds": DEFAULT_MONITOR_INTERVAL_SECONDS,
         "monitor_rollup_seconds": 60,
-        "monitor_pause_on_exclusive": True,
+        "default_mode": default_mode,
     }
     path = directory / "config.json"
     with path.open("x", encoding="utf-8") as stream:
@@ -161,6 +169,12 @@ def run_server_cli(argv: list[str]) -> int:
     init.add_argument("--cpus", type=int, default=0)
     init.add_argument("--ram", help="declared host memory capacity, e.g. 256g")
     init.add_argument("--no-show-seconds", type=int, default=3600)
+    init.add_argument(
+        "--default-mode",
+        choices=[MODE_SHARED, MODE_EXCLUSIVE],
+        default=MODE_SHARED,
+        help="booking mode when a client does not choose one (default: shared)",
+    )
     connect = sub.add_parser(
         "connect", help="save this user's shared configuration pointer"
     )
@@ -177,6 +191,7 @@ def run_server_cli(argv: list[str]) -> int:
             cpus=args.cpus,
             memory_mb=parse_memory_mb(args.ram) if args.ram else 0,
             no_show_seconds=args.no_show_seconds,
+            default_mode=args.default_mode,
         )
         print(
             f"configuration: {path}\nconnect: bk server connect {shlex.quote(str(path))}\nserve: bk server serve --config {shlex.quote(str(path))}"

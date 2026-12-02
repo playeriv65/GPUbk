@@ -161,33 +161,7 @@ class UsageMonitor:
         sampled_at = sampled_at or utc_now()
         ledger = self.ledger_store.load()
         warnings = self._maintain_storage(sampled_at)
-        reservations = list_active(ledger, sampled_at)
-        quiet = self.config.monitor_pause_on_exclusive and any(
-            item.get("mode") == "exclusive"
-            and parse_iso(item["start_at"]) <= sampled_at < parse_iso(item["end_at"])
-            and (
-                not isinstance(item.get("job"), dict)
-                or item["job"].get("status") != "pending"
-            )
-            for item in reservations
-        )
-        if quiet:
-            # Stable identities remain useful; volatile occupancy is unavailable.
-            # Do not query NVML or nvidia-smi during protected timing windows.
-            devices = [
-                GpuSnapshot(
-                    index=item.index,
-                    name=item.name,
-                    device_uuid=item.device_uuid,
-                    source="identity-cache",
-                    process_telemetry_available=False,
-                    process_utilization_available=False,
-                )
-                for item in self._last_devices
-            ]
-            warnings.append("GPU sampling paused during an exclusive reservation")
-        else:
-            devices = self.snapshot_provider(self.config)
+        devices = self.snapshot_provider(self.config)
         if self.config.no_show_grace_seconds:
             from .identity import current_actor
             from .reclaim import record_no_show_observations, reclaim_no_shows
