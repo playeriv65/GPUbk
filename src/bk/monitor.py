@@ -22,11 +22,13 @@ from .gpu import (
     has_process_telemetry,
     has_process_utilization,
     has_stable_device_identifier,
+    quiet_snapshot,
     snapshot,
 )
 from .models import BookingError
 from .node_identity import node_record_extension, stable_node_identity
 from .policy import DaemonPolicyError, PolicyGuardedLedgerStore
+from .quiet import QuietSampleSchedule
 from .scheduler import list_active
 from .storage import LedgerStore
 from .timeparse import parse_iso, to_iso, utc_now
@@ -42,7 +44,10 @@ from .usage import (
 from .workload import describe_workload
 
 
-SnapshotProvider = Callable[[Config], List[GpuSnapshot]]
+# A provider is called as ``provider(config)``; when a quiet reservation protects
+# GPUs it is called as ``provider(config, skip=frozenset_of_gpu_indices)`` and must
+# not query those GPUs.
+SnapshotProvider = Callable[..., List[GpuSnapshot]]
 MONITOR_BUSY_EXIT_CODE = 75
 MONITOR_AUTH_EXIT_CODE = 77
 
@@ -136,12 +141,17 @@ class UsageMonitor:
             float(interval_seconds),
             min(60.0, float(rollup_seconds)),
         )
+        self._quiet = QuietSampleSchedule(
+            config.quiet_sample_interval_seconds,
+            config.quiet_final_sample_lead_seconds,
+        )
         self._monitor_id = uuid.uuid4().hex
         self._hostname = safe_hostname(socket.gethostname())
         self._node_identity = stable_node_identity(hostname=self._hostname)
         self._started_at = utc_now()
         self._last_sampled_at = self._started_at
         self._last_devices: Sequence[GpuSnapshot] = ()
+        self._last_quiet_samples: Dict[int, datetime] = {}
         self._last_process_gap: frozenset[int] = frozenset(range(config.gpu_count))
         self._last_identity_gap: frozenset[int] = frozenset(range(config.gpu_count))
         self._last_utilization_gap: frozenset[int] = frozenset()
@@ -161,7 +171,26 @@ class UsageMonitor:
         sampled_at = sampled_at or utc_now()
         ledger = self.ledger_store.load()
         warnings = self._maintain_storage(sampled_at)
-        devices = self.snapshot_provider(self.config)
+        reservations = list_active(ledger, sampled_at)
+        quiet_plan = self._quiet.plan(reservations, sampled_at)
+        devices = self._sample_devices(quiet_plan.protected)
+        if quiet_plan.protected:
+            warnings.append(
+                "GPU(s) "
+                + ",".join(str(gpu) for gpu in sorted(quiet_plan.protected))
+                + " not sampled: quiet reservation"
+            )
+            if any(
+                device.source == "none"
+                for device in devices
+                if device.index not in quiet_plan.protected
+            ):
+                warnings.append(
+                    "other GPUs were not sampled either: the nvidia-smi fallback "
+                    "cannot query a subset of devices"
+                )
+        self._quiet.commit(quiet_plan, reservations, sampled_at)
+        quiet_last_samples = self._quiet.last_sample_by_gpu(reservations, sampled_at)
         if self.config.no_show_grace_seconds:
             from .identity import current_actor
             from .reclaim import record_no_show_observations, reclaim_no_shows
@@ -177,7 +206,13 @@ class UsageMonitor:
                 self.config.dir_mode,
                 self.config.storage_gid,
             )
-            record_no_show_observations(owner_store, self.config, devices, sampled_at)
+            record_no_show_observations(
+                owner_store,
+                self.config,
+                devices,
+                sampled_at,
+                unsampled_reservations=quiet_plan.unsampled,
+            )
             if self.config.broker_uid is None or os.getuid() == self.config.broker_uid:
                 reclaim_no_shows(
                     owner_store, self.config, current_actor(), now=sampled_at
@@ -186,10 +221,11 @@ class UsageMonitor:
         process_gap, identity_gap, utilization_gap, stable_identifier_gap = (
             _telemetry_capability_gaps(devices, self.config.gpu_count)
         )
+        quiet_gpus = frozenset(device.index for device in devices if device.quiet)
         warnings.extend(
             self._telemetry_gap_warnings(
-                process_gap,
-                identity_gap,
+                process_gap - quiet_gpus,
+                identity_gap - quiet_gpus,
                 utilization_gap,
                 stable_identifier_gap,
             )
@@ -230,6 +266,7 @@ class UsageMonitor:
                 identity_gap,
                 utilization_gap,
                 stable_identifier_gap,
+                quiet_last_samples=quiet_last_samples,
             )
         )
         warnings.extend(self.take_warnings())
@@ -244,6 +281,39 @@ class UsageMonitor:
             rollups_flushed=flushed,
             warnings=tuple(dict.fromkeys(warnings)),
         )
+
+    def _sample_devices(self, protected: frozenset[int]) -> List[GpuSnapshot]:
+        """Query the GPUs outside quiet windows; protected GPUs keep identity only."""
+        if not protected:
+            return list(self.snapshot_provider(self.config))
+        sampled = self.snapshot_provider(self.config, skip=protected)
+        known = {device.index: device for device in self._last_devices}
+        result = []
+        for device in sampled:
+            if device.index in protected:
+                previous = known.get(device.index)
+                device = quiet_snapshot(
+                    device.index,
+                    device.name
+                    if device_model_name(device)
+                    else previous.name
+                    if previous is not None
+                    else device.name,
+                    device.device_uuid
+                    or (previous.device_uuid if previous is not None else ""),
+                )
+            result.append(device)
+        present = {device.index for device in result}
+        for gpu in sorted(protected - present):
+            previous = known.get(gpu)
+            result.append(
+                quiet_snapshot(
+                    gpu,
+                    previous.name if previous is not None else "unknown",
+                    previous.device_uuid if previous is not None else "",
+                )
+            )
+        return sorted(result, key=lambda item: item.index)
 
     def _telemetry_gap_warnings(
         self,
@@ -309,6 +379,7 @@ class UsageMonitor:
         *,
         force: bool = False,
         stopped_at: Optional[datetime] = None,
+        quiet_last_samples: Optional[Dict[int, datetime]] = None,
     ) -> List[str]:
         self._last_sampled_at = sampled_at
         self._last_devices = tuple(devices)
@@ -322,12 +393,20 @@ class UsageMonitor:
                 return []
             self._collector_extension_warning_reported = True
             return ["telemetry sink does not expose collector liveness status"]
-        device_status = _collector_devices(devices, self.config.gpu_count)
+        if quiet_last_samples is not None:
+            self._last_quiet_samples = quiet_last_samples
+        device_status = _collector_devices(
+            devices, self.config.gpu_count, self._last_quiet_samples
+        )
+        quiet_gpus = {item["gpu"] for item in device_status if item.get("quiet")}
         degraded = bool(
-            process_gap
-            or identity_gap
+            process_gap - quiet_gpus
+            or identity_gap - quiet_gpus
             or stable_identifier_gap
-            or any(not item["device_telemetry"] for item in device_status)
+            or any(
+                not item["device_telemetry"] and not item.get("quiet")
+                for item in device_status
+            )
         )
         status = "stopped" if stopped_at is not None else ("degraded" if degraded else "running")
         signature = (
@@ -341,6 +420,7 @@ class UsageMonitor:
                     item["stable_device_identifier"],
                     item["process_telemetry"],
                     item["process_utilization"],
+                    bool(item.get("quiet")),
                 )
                 for item in device_status
             ),
@@ -571,7 +651,7 @@ class UsageMonitor:
                 },
             )
             aggregate["sample_count"] += 1
-            if device is None or device.source == "none":
+            if device is None or device.source in {"none", "identity-cache"}:
                 continue
             aggregate["known_samples"] += 1
             aggregate["_util_total"] += float(device.utilization_percent or 0)
@@ -825,7 +905,9 @@ def _telemetry_capability_gaps(
 
 
 def _collector_devices(
-    devices: Sequence[GpuSnapshot], gpu_count: int
+    devices: Sequence[GpuSnapshot],
+    gpu_count: int,
+    quiet_last_samples: Optional[Dict[int, datetime]] = None,
 ) -> List[dict]:
     by_index = {device.index: device for device in devices}
     result = []
@@ -862,6 +944,10 @@ def _collector_devices(
         model_name = device_model_name(device)
         if model_name:
             entry["device_name"] = model_name
+        if device is not None and device.quiet:
+            entry["quiet"] = True
+            last = (quiet_last_samples or {}).get(gpu)
+            entry["last_sampled_at"] = to_iso(last) if last is not None else None
         result.append(entry)
     return result
 

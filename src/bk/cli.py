@@ -20,7 +20,8 @@ from .admin_info import administrator_display_lines, administrator_info
 from .advisor import GpuAdvice, build_gpu_advice
 from .config import CONFIG_ENV_MAP, CONFIG_VERSION, Config, load_config
 from .fileio import open_existing_regular
-from .device_identity import cached_device_names
+from .device_identity import cached_device_names, quiet_last_samples
+from .quiet import active_quiet_gpus
 from .gpu import (
     UNKNOWN_DEVICE_NAME,
     cuda_visible_device_tokens,
@@ -5053,7 +5054,11 @@ def _print_status(
     now = utc_now()
     ledger = store.load()
     active = list_active(ledger, now)
-    gpu_snapshots = snapshot(config)
+    quiet_gpus = active_quiet_gpus(ledger, now)
+    gpu_snapshots = (
+        snapshot(config, skip=quiet_gpus) if quiet_gpus else snapshot(config)
+    )
+    quiet_samples = quiet_last_samples(config, now) if quiet_gpus else {}
     if timeline_gpus is not None:
         selected_gpu_ids = set(timeline_gpus)
         gpu_snapshots = [gpu for gpu in gpu_snapshots if gpu.index in selected_gpu_ids]
@@ -5142,6 +5147,20 @@ def _print_status(
             print(
                 f"{gpu.index:<4} {util:>5} {mem:>16} {len(workload_rows):>4} "
                 f"{state_column} {share:>4} {config.max_shared_users:>3} {x_free:<11}"
+            )
+        if gpu.quiet:
+            last = quiet_samples.get(gpu.index)
+            sampled = (
+                f"last sample {last.astimezone():%m-%d %H:%M}"
+                if last is not None
+                else "no sample yet"
+            )
+            print(
+                style(
+                    f"     quiet window: not sampled; {sampled}",
+                    "muted",
+                    enabled=colors,
+                )
             )
         if verbose:
             for item in rows:

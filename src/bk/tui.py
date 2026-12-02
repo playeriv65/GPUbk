@@ -8,6 +8,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from .admin_info import administrator_display_lines, administrator_info
 from .advisor import build_gpu_advice
+from .quiet import current_quiet_gpus
 from .announcements import active_announcements
 from .allocator import AllocatorDecision, apply_external_allocator
 from .config import Config
@@ -2983,7 +2984,8 @@ def _scroll_dialog(stdscr, title: str, lines: Sequence[str]) -> None:
 
 
 def _normalized_snapshots(config: Config) -> List[GpuSnapshot]:
-    items = snapshot(config)
+    quiet_gpus = current_quiet_gpus(config)
+    items = snapshot(config, skip=quiet_gpus) if quiet_gpus else snapshot(config)
     by_index = {item.index: item for item in items}
     result = []
     for index in range(config.gpu_count):

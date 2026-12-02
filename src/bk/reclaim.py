@@ -7,7 +7,7 @@ reading alone never establishes absence, and incomplete telemetry fails closed.
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 
 from .config import Config
@@ -42,8 +42,27 @@ def _grace_seconds(config: Config) -> int:
     return int(getattr(config, "no_show_grace_seconds", 0))
 
 
-def _maximum_gap_seconds(config: Config) -> float:
-    # Permit bounded scheduling jitter, not a missing monitoring window.
+# A proof needs both ends of the absence window: one sample is never enough.
+MIN_ABSENT_SAMPLES = 2
+
+
+def _sampling_interval_seconds(config: Config, reservation: dict) -> float:
+    """Planned time between two samples of this reservation's GPUs."""
+    if reservation.get("quiet") is True:
+        return float(config.quiet_sample_interval_seconds)
+    return float(config.monitor_interval_seconds)
+
+
+def _maximum_gap_seconds(config: Config, reservation: dict) -> float:
+    # The planned interval plus bounded scheduling jitter of the monitor loop;
+    # a longer gap is a missing monitoring window and ends the proof.
+    interval = _sampling_interval_seconds(config, reservation)
+    return max(1.0, interval + float(config.monitor_interval_seconds) * 1.5)
+
+
+def _maximum_age_seconds(config: Config) -> float:
+    # Reclaim is judged right after the sample that completes the proof, for
+    # normal and quiet reservations alike; an older sample proves nothing about now.
     return max(1.0, float(config.monitor_interval_seconds) * 2.5)
 
 
@@ -138,16 +157,20 @@ def record_no_show_observations(
     config: Config,
     snapshots: Sequence[GpuSnapshot],
     sampled_at: datetime,
+    unsampled_reservations: Collection[str] = (),
 ) -> dict:
     """Persist one sample of proof; this function does not sample or reclaim GPUs.
 
     A telemetry gap resets the absence window. Observed use and durable launch
     markers are sticky for the reservation, including across monitor restarts.
+    A reservation listed in ``unsampled_reservations`` (a quiet window between
+    two sparse checks) is left untouched: no sample was taken, so there is
+    nothing to record and the previous evidence stays valid until its gap bound.
     """
     if _grace_seconds(config) == 0:
         return {"observed": 0, "changed": 0, "disabled": True}
     _authorize_observer(config)
-    maximum_gap = _maximum_gap_seconds(config)
+    skipped = frozenset(unsampled_reservations)
 
     def mutate(ledger: dict):
         validate_ledger_policy(ledger, config)
@@ -160,7 +183,10 @@ def record_no_show_observations(
             end = parse_iso(reservation["end_at"])
             if not start <= sampled_at < end:
                 continue
+            if str(reservation["id"]) in skipped:
+                continue
             observed += 1
+            maximum_gap = _maximum_gap_seconds(config, reservation)
             binding = _binding(reservation)
             previous = reservation.get("no_show")
             previous = previous if isinstance(previous, dict) else {}
@@ -201,6 +227,13 @@ def record_no_show_observations(
             absent_since = (
                 previous.get("absent_since") if absent and consecutive else None
             )
+            absent_samples = (
+                _count(previous.get("absent_samples")) + 1
+                if absent and absent_since is not None
+                else 1
+                if absent
+                else 0
+            )
             if absent and absent_since is None:
                 absent_since = to_iso(sampled_at)
             evidence = {
@@ -209,6 +242,7 @@ def record_no_show_observations(
                 "device_uuids": identities,
                 "last_observed_at": to_iso(sampled_at),
                 "absent_since": absent_since,
+                "absent_samples": absent_samples,
                 "sample_count": int(previous.get("sample_count", 0)) + 1
                 if consecutive
                 else 1,
@@ -226,6 +260,10 @@ def record_no_show_observations(
         )
 
     return store.transaction(mutate)
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 def _timestamp(value: object) -> datetime | None:
@@ -264,10 +302,12 @@ def _retention_reason(reservation: dict, config: Config, now: datetime) -> str |
     if last is None or since is None or since < start or last < since:
         return "invalid-evidence"
     age = (now - last).total_seconds()
-    if age < 0 or age > _maximum_gap_seconds(config):
+    if age < 0 or age > _maximum_age_seconds(config):
         return "stale-evidence"
     if (last - since).total_seconds() < _grace_seconds(config):
         return "insufficient-absence-history"
+    if _count(evidence.get("absent_samples")) < MIN_ABSENT_SAMPLES:
+        return "insufficient-samples"
     return None
 
 

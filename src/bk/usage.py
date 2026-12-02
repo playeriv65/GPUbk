@@ -24,6 +24,7 @@ USAGE_SYSTEM = "system"
 GPU_LIVE_IDLE = "idle"
 GPU_LIVE_UNKNOWN = "unknown"
 GPU_LIVE_BUSY = "busy"
+GPU_LIVE_QUIET = "quiet"
 GPU_BUSY_UTILIZATION_PERCENT = 10
 GPU_BUSY_MEMORY_MIN_MB = 1024
 CONTAINER_IDENTITY_HOST = "host"
@@ -112,6 +113,11 @@ def assess_gpu_live_states(snapshots: Sequence[GpuSnapshot], gpu_count: int) -> 
         gpu = by_index.get(index)
         if gpu is None or gpu.source == "none":
             result[index] = GpuLiveState(index, GPU_LIVE_UNKNOWN, "live state unavailable", 0)
+            continue
+        if gpu.quiet:
+            result[index] = GpuLiveState(
+                index, GPU_LIVE_QUIET, "quiet reservation window; GPU not sampled", 0
+            )
             continue
 
         active_processes = [process for process in gpu.processes if not is_system_gpu_process(process)]
@@ -243,7 +249,7 @@ def combined_gpu_scores(
         utilization = float(state.utilization_percent or 0)
         if state.status == GPU_LIVE_BUSY:
             live_score = min(100.0, 70.0 + utilization * 0.20 + state.memory_percent * 0.10 + state.process_count * 5.0)
-        elif state.status == GPU_LIVE_UNKNOWN:
+        elif state.status in (GPU_LIVE_UNKNOWN, GPU_LIVE_QUIET):
             live_score = 45.0
         else:
             live_score = min(20.0, utilization * 0.50 + state.memory_percent * 0.10)
@@ -257,7 +263,7 @@ def combined_gpu_scores(
 
 
 def gpu_selection_order(states: Dict[int, GpuLiveState], scores: Optional[Dict[int, float]] = None) -> List[int]:
-    status_order = {GPU_LIVE_IDLE: 0, GPU_LIVE_UNKNOWN: 1, GPU_LIVE_BUSY: 2}
+    status_order = {GPU_LIVE_IDLE: 0, GPU_LIVE_UNKNOWN: 1, GPU_LIVE_QUIET: 1, GPU_LIVE_BUSY: 2}
     return [
         item.index
         for item in sorted(

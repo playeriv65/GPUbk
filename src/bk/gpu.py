@@ -9,7 +9,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from .config import MAX_GPU_COUNT, MAX_UID, Config
 
@@ -43,6 +43,9 @@ class GpuSnapshot:
     process_telemetry_available: Optional[bool] = None
     process_utilization_available: Optional[bool] = None
     device_uuid: str = ""
+    # True for a placeholder of a GPU that was deliberately not sampled because
+    # its reservation is quiet; it carries identity only, never occupancy.
+    quiet: bool = False
 
 
 @dataclass(frozen=True)
@@ -80,20 +83,59 @@ _IDENTITY_SOURCES = frozenset(
 )
 
 
-def snapshot(config: Config) -> List[GpuSnapshot]:
+def quiet_snapshot(
+    index: int, name: str = "unknown", device_uuid: str = ""
+) -> GpuSnapshot:
+    """Identity-only placeholder for a GPU that is not sampled during a quiet window."""
+    return GpuSnapshot(
+        index=index,
+        name=name,
+        source="identity-cache",
+        process_telemetry_available=False,
+        process_utilization_available=False,
+        device_uuid=device_uuid,
+        quiet=True,
+    )
+
+
+def _with_quiet_placeholders(
+    devices: Sequence[GpuSnapshot], skipped: frozenset[int]
+) -> List[GpuSnapshot]:
+    return [
+        quiet_snapshot(item.index, item.name, item.device_uuid)
+        if item.index in skipped
+        else item
+        for item in devices
+    ]
+
+
+def snapshot(config: Config, skip: Collection[int] = ()) -> List[GpuSnapshot]:
+    """Sample the configured GPUs, leaving the GPUs in ``skip`` unqueried.
+
+    Skipped GPUs come back as quiet identity-only placeholders. NVML is queried
+    per device, so a subset is possible. The nvidia-smi fallback always queries
+    every device, so when ``skip`` is not empty it is not run at all and every
+    GPU that is not skipped is reported as unknown for that round.
+    """
+    skipped = frozenset(int(item) for item in skip)
     simulation_path = os.environ.get("BK_GPU_SIM_FILE")
     if simulation_path:
         try:
-            return _simulation_snapshot(Path(simulation_path))[: config.gpu_count]
+            return _with_quiet_placeholders(
+                _simulation_snapshot(Path(simulation_path))[: config.gpu_count],
+                skipped,
+            )
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            return _unknown_snapshots(config)
+            return _with_quiet_placeholders(_unknown_snapshots(config), skipped)
 
     sampler = _nvml_sampler()
     if sampler is not None:
         try:
-            return sampler.snapshots(config.gpu_count)
+            return sampler.snapshots(config.gpu_count, skipped)
         except Exception:
             _invalidate_nvml_sampler()
+    if skipped:
+        return _with_quiet_placeholders(_unknown_snapshots(config), skipped)
     try:
         return _nvidia_smi_snapshot()[: config.gpu_count]
     except Exception:
@@ -231,8 +273,15 @@ class _NvmlSampler:
         recent = max(0, int(time.time() * 1_000_000) - 2_000_000)
         self.last_process_sample = {index: recent for index in range(len(self.handles))}
 
-    def snapshots(self, configured_count: int) -> List[GpuSnapshot]:
-        return [self._device_snapshot(index, handle) for index, handle in enumerate(self.handles[:configured_count])]
+    def snapshots(
+        self, configured_count: int, skip: frozenset[int] = frozenset()
+    ) -> List[GpuSnapshot]:
+        return [
+            quiet_snapshot(index, device_uuid=self.device_uuids[index])
+            if index in skip
+            else self._device_snapshot(index, handle)
+            for index, handle in enumerate(self.handles[:configured_count])
+        ]
 
     def close(self) -> None:
         if not self._initialized:
