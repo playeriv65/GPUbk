@@ -10,7 +10,7 @@ from .timeparse import parse_iso
 
 MODE_COLORS = {"exclusive": "#3b6fd8", "shared": "#3aa76d"}
 ROW_HEIGHT = 0.8
-FONT_SIZE = 17
+FONT_SIZE = 22
 
 
 def render_gantt(
@@ -39,7 +39,7 @@ def render_gantt(
     end = local_start + timedelta(seconds=window_seconds)
     rows = {gpu: position for position, gpu in enumerate(gpus)}
     labels: list[tuple[float, float, int, str]] = []
-    figure, axes = plt.subplots(figsize=(13, 0.8 * len(gpus) + 1.6), dpi=220)
+    figure, axes = plt.subplots(figsize=(19.5, 0.8 * len(gpus) + 1.6), dpi=220)
     for reservation in reservations:
         bar_start = max(parse_iso(reservation["start_at"]).astimezone(), local_start)
         bar_end = min(parse_iso(reservation["end_at"]).astimezone(), end)
