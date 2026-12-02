@@ -386,6 +386,16 @@ class CliTests(unittest.TestCase):
             ledger = json.loads((Path(tmp) / "ledger.json").read_text(encoding="utf-8"))
             self.assertEqual(ledger["reservations"][0]["mode"], "shared")
 
+    def test_mode_option_books_exclusive_and_rejects_contradictions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_bk(["1", "30m", "--mode", "exclusive"], Path(tmp))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            ledger = json.loads((Path(tmp) / "ledger.json").read_text(encoding="utf-8"))
+            self.assertEqual(ledger["reservations"][0]["mode"], "exclusive")
+            conflict = self.run_bk(["x", "1", "30m", "--mode", "shared"], Path(tmp))
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertIn("contradicts", conflict.stderr)
+
     def test_quiet_booking_still_surfaces_deferred_transaction_warning(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)

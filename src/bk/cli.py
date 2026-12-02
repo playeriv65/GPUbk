@@ -776,7 +776,17 @@ def _book_command(
     parser.add_argument(
         "--label", help="free-text note shown in place of the owner (1-100 characters)"
     )
+    parser.add_argument(
+        "--mode",
+        choices=["s", MODE_SHARED, "x", MODE_EXCLUSIVE],
+        help="shared or exclusive (same as `bk s` / `bk x`)",
+    )
     args = parser.parse_args(booking_argv)
+    if args.mode is not None:
+        requested = MODE_EXCLUSIVE if args.mode in {"x", MODE_EXCLUSIVE} else MODE_SHARED
+        if mode is not None and mode != requested:
+            parser.error(f"--mode {args.mode} contradicts the {mode} command")
+        mode = requested
     mode = resolve_booking_mode(config, mode, args.share)
 
     preferred = _parse_gpu_list(args.gpu) if args.gpu else None
