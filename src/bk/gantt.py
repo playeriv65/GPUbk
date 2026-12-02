@@ -37,7 +37,7 @@ def render_gantt(
     local_start = start.astimezone()
     end = local_start + timedelta(seconds=window_seconds)
     rows = {gpu: position for position, gpu in enumerate(gpus)}
-    figure, axes = plt.subplots(figsize=(14, 0.55 * len(gpus) + 1.6), dpi=110)
+    figure, axes = plt.subplots(figsize=(14, 0.55 * len(gpus) + 1.6), dpi=220)
     for reservation in reservations:
         bar_start = max(parse_iso(reservation["start_at"]).astimezone(), local_start)
         bar_end = min(parse_iso(reservation["end_at"]).astimezone(), end)
