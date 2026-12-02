@@ -37,6 +37,7 @@ class ClusterMcpBackend:
         start: Optional[str] = None,
         gpus: Optional[List[int]] = None,
         exclude_gpus: Optional[List[int]] = None,
+        model: Optional[str] = None,
         expected_memory: Optional[str] = None,
         share: Optional[int] = None,
     ) -> dict:
@@ -52,6 +53,7 @@ class ClusterMcpBackend:
             start=start,
             gpus=gpus,
             exclude_gpus=exclude_gpus,
+            model=model,
             expected_memory=expected_memory,
             share=share,
         )
@@ -67,6 +69,7 @@ class ClusterMcpBackend:
         start: Optional[str] = None,
         gpus: Optional[List[int]] = None,
         exclude_gpus: Optional[List[int]] = None,
+        model: Optional[str] = None,
         expected_memory: Optional[str] = None,
         share: Optional[int] = None,
         command: Optional[List[str]] = None,
@@ -86,6 +89,7 @@ class ClusterMcpBackend:
             start=start,
             gpus=gpus,
             exclude_gpus=exclude_gpus,
+            model=model,
             expected_memory=expected_memory,
             share=share,
         )
@@ -125,6 +129,7 @@ class ClusterMcpBackend:
         start: Optional[str] = None,
         gpus: Optional[List[int]] = None,
         exclude_gpus: Optional[List[int]] = None,
+        model: Optional[str] = None,
         count: Optional[int] = None,
         expected_memory: Optional[str] = None,
         allow_queue: bool = False,
@@ -140,6 +145,7 @@ class ClusterMcpBackend:
                 start,
                 gpus,
                 exclude_gpus,
+                model,
                 count,
                 expected_memory,
                 share,
@@ -150,6 +156,7 @@ class ClusterMcpBackend:
         for flag, value in (
             ("--duration", duration),
             ("--start", start),
+            ("--model", model),
             ("--count", str(count) if count is not None else None),
             ("--mode", _normalize_mode(mode) if mode is not None else None),
             ("--mem", expected_memory),
@@ -228,11 +235,13 @@ def _append_booking_options(
     start: Optional[str],
     gpus: Optional[List[int]],
     exclude_gpus: Optional[List[int]],
+    model: Optional[str],
     expected_memory: Optional[str],
     share: Optional[int],
 ) -> None:
     for flag, value in (
         ("--start", start),
+        ("--model", model),
         ("--mem", expected_memory),
         ("--share", str(share) if share is not None else None),
     ):

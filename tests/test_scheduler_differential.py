@@ -57,6 +57,13 @@ def _gpu_available(records, gpu, start, end, mode, capacity, requested_units):
     return True
 
 
+def _oracle_end(candidate, duration, step):
+    """Independent end rule: a slot that began before NOW covers duration from NOW."""
+    if candidate >= NOW:
+        return candidate + duration
+    return _aligned(NOW + duration, step)
+
+
 def _oracle_start(records, config, count, earliest, duration, mode, preferred, units):
     records = [record for record in records if record["_end"] > NOW]
     step = config.slot_seconds
@@ -67,7 +74,7 @@ def _oracle_start(records, config, count, earliest, duration, mode, preferred, u
     )
     search_until = candidate + timedelta(hours=config.queue_search_hours)
     while candidate <= search_until:
-        end = candidate + duration
+        end = _oracle_end(candidate, duration, step)
         candidates = list(preferred) if preferred is not None else list(range(config.gpu_count))
         available = [
             gpu
@@ -192,7 +199,7 @@ class SchedulerDifferentialTests(unittest.TestCase):
                             active_records,
                             gpu,
                             actual[0],
-                            actual[0] + duration,
+                            _oracle_end(actual[0], duration, config.slot_seconds),
                             mode,
                             capacity,
                             units,

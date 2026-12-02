@@ -60,6 +60,8 @@ _NVML_UNAVAILABLE = False
 _NVML_RETRY_AT = 0.0
 _IDENTITY_CACHE: Dict[int, Tuple[float, Tuple[int, int], _HostIdentity]] = {}
 
+UNKNOWN_DEVICE_NAME = "unknown"
+MAX_DEVICE_NAME_LENGTH = 128
 NVML_RETRY_SECONDS = 30.0
 MAX_PROCESS_COMMAND_BYTES = 4096
 MAX_IDENTITY_CACHE_ENTRIES = 4096
@@ -127,7 +129,21 @@ def _procfs_gpu_count(path: Path = Path("/proc/driver/nvidia/gpus")) -> int:
 
 
 def _unknown_snapshots(config: Config) -> List[GpuSnapshot]:
-    return [GpuSnapshot(index=index, name="unknown") for index in range(config.gpu_count)]
+    return [
+        GpuSnapshot(index=index, name=UNKNOWN_DEVICE_NAME)
+        for index in range(config.gpu_count)
+    ]
+
+
+def device_model_name(device: Optional[GpuSnapshot]) -> str:
+    """Return the printable-ASCII model name, or "" when the device name is unknown."""
+    if device is None:
+        return ""
+    text = "".join(
+        character if 0x20 <= ord(character) < 0x7F else "?"
+        for character in str(device.name)
+    ).strip()[:MAX_DEVICE_NAME_LENGTH]
+    return "" if text in {"", UNKNOWN_DEVICE_NAME} else text
 
 
 def has_process_telemetry(device: GpuSnapshot) -> bool:

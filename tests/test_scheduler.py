@@ -343,6 +343,68 @@ class SchedulerModeTests(unittest.TestCase):
                 ),
             )
 
+    def _immediate(self, now, duration_seconds, **kwargs):
+        floored = datetime.fromtimestamp(int(now.timestamp()) // 300 * 300, now.tzinfo)
+        request = self.request(
+            1001,
+            MODE_EXCLUSIVE,
+            start=floored,
+            duration_seconds=duration_seconds,
+            allow_queue=True,
+            **kwargs,
+        )
+        with mock.patch("bk.scheduler.utc_now", return_value=now):
+            return add_booking(self.store, self.config, request).reservation
+
+    def test_immediate_booking_covers_the_requested_duration_from_now(self):
+        now = self.start.replace(minute=18, second=43)
+        reservation = self._immediate(now, 600)
+        end = parse_iso(reservation["end_at"])
+        self.assertEqual(parse_iso(reservation["start_at"]), now.replace(minute=15, second=0))
+        self.assertGreaterEqual(end, now + timedelta(minutes=10))
+        self.assertEqual(end, now.replace(minute=30, second=0))
+
+    def test_immediate_booking_at_a_slot_boundary_is_not_extended(self):
+        now = self.start.replace(minute=20, second=0)
+        reservation = self._immediate(now, 300)
+        self.assertEqual(parse_iso(reservation["end_at"]), now + timedelta(minutes=5))
+
+    def test_immediate_booking_with_one_slot_covers_the_remaining_slot_and_the_next(self):
+        now = self.start.replace(minute=19, second=5)
+        reservation = self._immediate(now, 300)
+        self.assertEqual(parse_iso(reservation["end_at"]), now.replace(minute=25, second=0))
+
+    def test_immediate_booking_at_the_maximum_duration_is_accepted(self):
+        config = replace(self.config, max_booking_duration_hours=1)
+        now = self.start.replace(minute=18, second=43)
+        request = self.request(
+            1001,
+            MODE_EXCLUSIVE,
+            start=now.replace(minute=15, second=0),
+            duration_seconds=3600,
+            allow_queue=True,
+        )
+        with mock.patch("bk.scheduler.utc_now", return_value=now):
+            reservation = add_booking(self.store, config, request).reservation
+        self.assertGreaterEqual(parse_iso(reservation["end_at"]), now + timedelta(hours=1))
+
+    def test_edit_extension_keeps_the_slot_aligned_end(self):
+        now = self.start.replace(minute=18, second=43)
+        reservation = self._immediate(now, 600)
+        with mock.patch("bk.scheduler.utc_now", return_value=now + timedelta(minutes=1)):
+            edited = edit_booking(
+                self.store,
+                self.config,
+                EditRequest(
+                    actor=Actor(uid=1001, username="user1001"),
+                    reservation_id=reservation["id"],
+                    duration_seconds=1800,
+                ),
+            ).reservation
+        self.assertEqual(
+            parse_iso(edited["end_at"]), parse_iso(reservation["start_at"]) + timedelta(minutes=30)
+        )
+
     def test_implicit_now_operation_id_remains_idempotent_across_a_slot_boundary(self):
         request_time = self.start + timedelta(minutes=1)
         request = self.request(
@@ -902,7 +964,9 @@ class SchedulerModeTests(unittest.TestCase):
             )
 
         self.assertEqual(parse_iso(result.reservation["start_at"]), self.start)
-        self.assertEqual(parse_iso(result.reservation["end_at"]), self.start + timedelta(hours=1))
+        self.assertEqual(
+            parse_iso(result.reservation["end_at"]), self.start + timedelta(minutes=65)
+        )
 
     def test_implicit_now_ignores_legacy_end_before_now_inside_the_current_slot(self):
         now = self.start + timedelta(minutes=1, seconds=17)

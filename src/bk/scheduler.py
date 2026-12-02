@@ -79,7 +79,7 @@ def add_booking(
         changed = _maintain_ledger(ledger, now, config.ledger_retention_days) or changed
         start = _normalize_start(request.start_at, request.allow_queue, now, config.slot_minutes)
         duration = timedelta(seconds=request.duration_seconds)
-        end = start + duration
+        end = booking_end(start, duration, now, config.slot_minutes)
         preferred = _normalize_preferred_gpus(request.preferred_gpus)
         excluded = _normalize_excluded_gpus(request.excluded_gpus, config)
         gpu_order = _normalize_gpu_order(request.gpu_order, config)
@@ -180,6 +180,7 @@ def add_booking(
             share_units,
             excluded,
             host_budget=budget,
+            now=now,
         )
         if slot is None:
             reason = host_budget_conflict(
@@ -189,7 +190,7 @@ def add_booking(
             )
             raise BookingError(reason)
         scheduled_start, gpus = slot
-        scheduled_end = scheduled_start + duration
+        scheduled_end = booking_end(scheduled_start, duration, now, config.slot_minutes)
         queued = scheduled_start > start
 
         if not request.allow_queue and scheduled_start != start:
@@ -1075,6 +1076,23 @@ def _find_available_gpus_with_reason(
     return result, _combine_reasons(reasons)
 
 
+def booking_end(
+    start: datetime,
+    duration: timedelta,
+    now: datetime,
+    slot_minutes: int,
+) -> datetime:
+    """Return the end of a booking that starts at a slot boundary.
+
+    A booking that begins in the current slot has a start before now, so the
+    requested duration is measured from now and the end is rounded up to the slot
+    grid. Future starts keep start plus duration.
+    """
+    if start >= now:
+        return start + duration
+    return ceil_to_slot(now + duration, slot_minutes)
+
+
 def find_earliest_slot(
     ledger: dict,
     config: Config,
@@ -1093,9 +1111,10 @@ def find_earliest_slot(
     excluded_gpus: Optional[Sequence[int]] = None,
     *,
     host_budget: Optional[dict] = None,
+    now: Optional[datetime] = None,
 ) -> Optional[Tuple[datetime, List[int]]]:
     validate_ledger_policy(ledger, config)
-    now = utc_now()
+    now = now or utc_now()
     search_start = (
         _normalize_start(earliest_start, True, now, config.slot_minutes)
         if allow_queue
@@ -1122,18 +1141,19 @@ def find_earliest_slot(
         candidate_starts = [earliest_start]
 
     for candidate_start in candidate_starts:
+        candidate_end = booking_end(candidate_start, duration, now, config.slot_minutes)
         if host_budget_conflict(
             ledger,
             config,
             candidate_start,
-            candidate_start + duration,
+            candidate_end,
             host_budget or {},
         ):
             continue
         if booking_policy_conflict(
             config,
             candidate_start,
-            candidate_start + duration,
+            candidate_end,
             now=now,
         ):
             continue
@@ -1142,7 +1162,7 @@ def find_earliest_slot(
             config,
             count,
             candidate_start,
-            duration,
+            candidate_end - candidate_start,
             mode,
             preferred_gpus,
             gpu_order,
@@ -1207,10 +1227,11 @@ def find_nearest_slot(
         ),
     )
     for candidate_start in ordered:
+        candidate_end = booking_end(candidate_start, duration, now, config.slot_minutes)
         if booking_policy_conflict(
             config,
             candidate_start,
-            candidate_start + duration,
+            candidate_end,
             now=now,
         ):
             continue
@@ -1219,7 +1240,7 @@ def find_nearest_slot(
             config,
             count,
             candidate_start,
-            duration,
+            candidate_end - candidate_start,
             mode,
             preferred_gpus,
             gpu_order,
@@ -1297,9 +1318,15 @@ def booking_policy_conflict(
     *,
     now: Optional[datetime] = None,
 ) -> str:
-    current = (now or utc_now()).astimezone(timezone.utc).replace(microsecond=0)
-    duration_hours = (end - start).total_seconds() / 3600
-    if duration_hours > config.max_booking_duration_hours:
+    observed = (now or utc_now()).astimezone(timezone.utc)
+    current = observed.replace(microsecond=0)
+    maximum = timedelta(hours=config.max_booking_duration_hours)
+    latest_end = start + maximum
+    if start < observed:
+        # The current slot began before now, so its end was rounded up to cover
+        # the requested duration measured from now.
+        latest_end = booking_end(start, maximum, observed, config.slot_minutes)
+    if end > latest_end:
         return (
             f"reservation duration exceeds the administrator maximum of "
             f"{config.max_booking_duration_hours} hours"
@@ -2346,6 +2373,7 @@ def _nearest_available_hint(
     start: datetime,
     preferred: Optional[Sequence[int]],
 ) -> str:
+    now = utc_now()
     slot = find_earliest_slot(
         ledger,
         config,
@@ -2362,11 +2390,17 @@ def _nearest_available_hint(
         request.gpu_memory_capacity_mb,
         request.share_units or 1,
         request.excluded_gpus,
+        now=now,
     )
     if slot is None:
         return ""
     candidate_start, gpus = slot
-    candidate_end = candidate_start + timedelta(seconds=request.duration_seconds)
+    candidate_end = booking_end(
+        candidate_start,
+        timedelta(seconds=request.duration_seconds),
+        now,
+        config.slot_minutes,
+    )
     return f"nearest available: GPU={','.join(map(str, gpus))} {to_iso(candidate_start)} -> {to_iso(candidate_end)}"
 
 

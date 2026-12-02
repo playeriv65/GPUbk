@@ -9,7 +9,7 @@ audit-tail response uses `schema_version: "gpubk.audit.v1"`; worker liveness use
 ```bash
 bk agent context --compact
 bk info --compact
-bk agent recommend COUNT DURATION [--mode s|x] [--start ISO] [--gpu 0,1 | --exclude-gpu 7] [--mem 12g] [--share SLOTS] [--cpus 8] [--ram 32g] --compact
+bk agent recommend COUNT DURATION [--mode s|x] [--start ISO] [--gpu 0,1 | --exclude-gpu 7] [--model TEXT] [--mem 12g] [--share SLOTS] [--cpus 8] [--ram 32g] --compact
 bk COUNT DURATION [--mem 12g] [--share SLOTS] [--cpus 8] [--ram 32g] --op-id ID --json
 bk agent edit RESERVATION --duration 2h [--share SLOTS] [--cpus 8] [--ram 32g] --op-id ID --compact
 bk agent cancel RESERVATION --compact
@@ -42,6 +42,13 @@ Recommendation fields:
   priority values are less preferred only among otherwise-equivalent choices; the earliest legal
   start remains authoritative. Request `exclude_gpus` further removes devices from one automatic
   recommendation or write and is mutually exclusive with a fixed GPU list.
+- Request `model` (CLI `--model TEXT`) keeps only enabled GPUs whose model name contains the text,
+  case-insensitively, and combines with `exclude_gpus`. A fixed GPU list that includes a
+  non-matching device is an error, as is a model that matches no enabled GPU; the error lists the
+  distinct model names present. Names come from the monitor's cached device identity, so a device
+  with an unknown name is never eligible and the filter works while sampling is paused.
+  The recommendation `request.model` echoes the filter and `capabilities.request_gpu_model_filter`
+  advertises support.
 - `available`: whether the requested semantics have a legal slot.
 - `recommendation.gpus`, `start_at`, `end_at`, `queued`, `confidence`.
 - Context GPU entries include model name, temperature, live status, physical VRAM, recent load

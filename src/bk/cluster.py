@@ -25,6 +25,7 @@ from .cluster_transport import (
     probe_ssh_node,
 )
 from .fileio import fsync_directory, open_existing_regular
+from .granularity import VALID_SLOT_MINUTES, slot_seconds
 from .models import BookingError
 from .node_identity import stable_node_identity
 from .timeparse import (
@@ -102,6 +103,7 @@ class ClusterBookingIntent:
     start: Optional[str]
     gpu: Optional[str]
     exclude_gpu: Optional[str]
+    model: Optional[str]
     memory: Optional[str]
     share: Optional[int]
     operation_id: Optional[str]
@@ -122,6 +124,7 @@ class ClusterBookingIntent:
             start=_normalized_cluster_start(args),
             gpu=args.gpu,
             exclude_gpu=args.exclude_gpu,
+            model=args.model,
             memory=args.mem or args.memory,
             share=args.share,
             operation_id=args.op_id,
@@ -1098,6 +1101,7 @@ def _append_cluster_booking_options(
         ("--start", intent.start),
         ("--gpu", intent.gpu),
         ("--exclude-gpu", intent.exclude_gpu),
+        ("--model", intent.model),
         ("--mem", intent.memory),
         ("--share", str(intent.share) if intent.share is not None else None),
     ):
@@ -1144,7 +1148,7 @@ def _rank_cluster_candidates(
                 or len(gpus) != intent.count
                 or len(set(gpus)) != len(gpus)
                 or remote_end <= remote_start
-                or int((remote_end - remote_start).total_seconds()) != duration_seconds
+                or not _covers_duration(remote_end - remote_start, duration_seconds)
                 or (exact_start is not None and remote_start != exact_start)
             ):
                 raise ValueError("invalid recommendation placement")
@@ -1174,6 +1178,12 @@ def _rank_cluster_candidates(
             )
         )
     return sorted(candidates, key=lambda item: item.sort_key), rejected
+
+
+def _covers_duration(span: timedelta, duration_seconds: int) -> bool:
+    """A node rounds the end of an immediate booking up by less than one slot."""
+    extra = span.total_seconds() - duration_seconds
+    return 0 <= extra < slot_seconds(max(VALID_SLOT_MINUTES))
 
 
 def _recommendation_request_error(
@@ -1210,6 +1220,8 @@ def _recommendation_request_error(
             raise BookingError(str(exc)) from exc
         if request.get("preferred_gpus") != preferred:
             return "recommendation request echo has different GPUs"
+    if request.get("model") != (intent.model.strip() if intent.model else intent.model):
+        return "recommendation request echo has a different model filter"
     if intent.exclude_gpu is not None:
         try:
             excluded = _parse_gpu_option(intent.exclude_gpu, "--exclude-gpu")
@@ -1663,6 +1675,7 @@ def _cluster_edit(config: ClusterConfig, args: argparse.Namespace) -> int:
                 args.at,
                 args.gpu,
                 args.exclude_gpu,
+                args.model,
                 args.count,
                 args.mode,
                 args.mem,
@@ -1680,6 +1693,7 @@ def _cluster_edit(config: ClusterConfig, args: argparse.Namespace) -> int:
         ("--start", normalized_start),
         ("--gpu", args.gpu),
         ("--exclude-gpu", args.exclude_gpu),
+        ("--model", args.model),
         ("--count", str(args.count) if args.count is not None else None),
         ("--mode", args.mode),
         ("--mem", args.mem),
@@ -2240,6 +2254,7 @@ def _cluster_booking_parser(prog: str) -> argparse.ArgumentParser:
     placement = parser.add_mutually_exclusive_group()
     placement.add_argument("-g", "--gpu")
     placement.add_argument("-e", "--exclude-gpu", "--exclude", dest="exclude_gpu")
+    parser.add_argument("--model", metavar="TEXT", help="only GPUs whose model name contains TEXT")
     parser.add_argument("-m", "--mem")
     parser.add_argument("-s", "--share", type=int)
     parser.add_argument("--op-id")
@@ -2347,6 +2362,7 @@ def _cluster_edit_parser() -> argparse.ArgumentParser:
     placement = parser.add_mutually_exclusive_group()
     placement.add_argument("-g", "--gpu")
     placement.add_argument("-e", "--exclude-gpu", "--exclude", dest="exclude_gpu")
+    parser.add_argument("--model", metavar="TEXT", help="only GPUs whose model name contains TEXT")
     parser.add_argument("--count", type=int)
     parser.add_argument("--mode", choices=["s", "shared", "x", "exclusive"])
     parser.add_argument(

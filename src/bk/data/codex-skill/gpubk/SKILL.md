@@ -20,6 +20,20 @@ is a GPU **count**. Before booking a requested index, inspect context and recomm
 that exact index; report a conflict rather than silently selecting another device.
 Use exclusive mode for benchmark and performance measurements.
 
+There are two first-class ways to choose devices. Default to the first unless the
+user names a device index.
+
+1. **Count plus model**: "2 GPUs of the Server Edition" means `--model "server edition"`
+   (MCP: `model="server edition"`). The value is a case-insensitive substring of the GPU
+   model name; the allocator picks the best idle matching devices. Read the model names
+   from context `gpu_advice.gpus[].name` (also shown by `bk st`). A device whose name is
+   unknown is never eligible. When nothing matches, the error lists the models present.
+2. **Fixed device index**: `--gpu 1` for systems experiments that need that exact device.
+   Combining `--gpu` with a conflicting `--model` is an error.
+
+Model names come from the monitor's cached device identity, so the filter works while
+sampling is paused during an exclusive reservation.
+
 Declare host CPU and RAM budgets when the workload needs them: `--cpus 8
 --ram 32g` on booking, `bk agent recommend`, and `bk agent edit`. In MCP,
 use `host_cpus=8` and `host_memory_mb=32768`. Keep the same budgets in
@@ -77,6 +91,7 @@ bk agent context --compact
 bk info --compact
 bk agent recommend 2 1h30m --mode shared --mem 12g --share 2 --compact
 bk agent recommend 2 1h30m --exclude-gpu 7 --compact
+bk agent recommend 2 1h30m --model "server edition" --compact
 bk 2 1h30m --mem 12g --share 2 --op-id <stable-id> --json
 bk agent edit <short-id> --duration 2h --op-id <stable-edit-id> --compact
 bk agent cancel <short-id> --compact
@@ -218,6 +233,8 @@ evidence of unattended command execution.
 - External AI allocator output is advisory ordering only. Local time, capacity, VRAM, identity,
   ledger-policy, and transaction checks remain authoritative and run before edit-time allocator
   invocation where applicable.
+- Treat `model` as a per-request constraint that only narrows the candidate devices; conflict,
+  VRAM and host-budget admission still run in the service transaction.
 - Treat `exclude_gpus` as a per-request constraint and `disabled_gpus` as administrator policy.
   Do not alter either list merely to force an unavailable request through validation.
 - Treat live utilization as a soft forecast because running processes have no reliable end time.

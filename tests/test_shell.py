@@ -123,7 +123,7 @@ class ShellVisibilityTests(unittest.TestCase):
     def test_cached_snapshot_never_probes_driver(self):
         self._book(1)
         with mock.patch(
-            "bk.shell.snapshot", side_effect=AssertionError("driver probe")
+            "bk.device_identity.snapshot", side_effect=AssertionError("driver probe")
         ):
             self.assertEqual(self._payload()["cuda_visible_devices"], UUIDS[1])
 

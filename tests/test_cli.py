@@ -464,11 +464,12 @@ class CliTests(unittest.TestCase):
             booking = ledger["reservations"][0]
             self.assertEqual(booking["gpus"], [1])
             self.assertEqual(booking["expected_memory_mb"], 4096)
-            self.assertEqual(
-                datetime.fromisoformat(booking["end_at"].replace("Z", "+00:00"))
-                - datetime.fromisoformat(booking["start_at"].replace("Z", "+00:00")),
-                timedelta(minutes=90),
-            )
+            # An immediate booking may carry one extra slot so it covers the
+            # requested duration from the moment it was issued.
+            booked = datetime.fromisoformat(
+                booking["end_at"].replace("Z", "+00:00")
+            ) - datetime.fromisoformat(booking["start_at"].replace("Z", "+00:00"))
+            self.assertIn(booked, {timedelta(minutes=90), timedelta(minutes=95)})
             self.assertIn("gpu=1", result.stdout)
             self.assertNotIn("selection: GPU 1", result.stdout)
             self.assertIn("avoided currently busy GPU 0", result.stdout)
@@ -528,7 +529,7 @@ class CliTests(unittest.TestCase):
             start = datetime.fromisoformat(reservation["start_at"].replace("Z", "+00:00"))
             end = datetime.fromisoformat(reservation["end_at"].replace("Z", "+00:00"))
             self.assertEqual(int(start.timestamp()) % 600, 0)
-            self.assertEqual(end - start, timedelta(minutes=20))
+            self.assertIn(end - start, {timedelta(minutes=20), timedelta(minutes=30)})
             self.assertEqual(json.loads(context.stdout)["policy"]["granularity_minutes"], 10)
             self.assertIn("10m/cell", timeline.stdout)
             self.assertIn("--step 30m", timeline.stdout)
@@ -607,7 +608,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(len(reservation["gpus"]), 1)
             start = datetime.fromisoformat(reservation["start_at"].replace("Z", "+00:00"))
             end = datetime.fromisoformat(reservation["end_at"].replace("Z", "+00:00"))
-            self.assertEqual(end - start, timedelta(minutes=30))
+            self.assertIn(end - start, {timedelta(minutes=30), timedelta(minutes=35)})
 
     def test_guided_add_accepts_auto_memory_as_a_share_weighted_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1677,7 +1678,7 @@ class CliTests(unittest.TestCase):
 
             self.assertEqual(created.returncode, 0, created.stderr)
             self.assertEqual(listed.returncode, 0, listed.stderr)
-            self.assertIn("124h20m (5d4h20m)", listed.stdout)
+            self.assertRegex(listed.stdout, r"124h(20m \(5d4h20m|25m \(5d4h25m)\)")
 
     def test_short_id_and_index_can_delete_reservation(self):
         with tempfile.TemporaryDirectory() as tmp:

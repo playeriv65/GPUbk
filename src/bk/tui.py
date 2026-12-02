@@ -12,7 +12,9 @@ from .announcements import active_announcements
 from .allocator import AllocatorDecision, apply_external_allocator
 from .config import Config
 from .granularity import DEFAULT_SLOT_MINUTES, ceil_to_slot, floor_to_slot
+from .device_identity import cached_device_names
 from .gpu import GpuSnapshot, snapshot
+from .gpu_model import apply_model_filter, models_by_name
 from .identity import current_actor
 from .models import (
     MODE_EXCLUSIVE,
@@ -159,6 +161,7 @@ HELP_PAGES: Tuple[Tuple[str, Tuple[Tuple[str, str], ...]], ...] = (
             ("s / x", "Choose shared or exclusive mode"),
             ("u", "Set the integer shared slots requested per GPU"),
             ("m", "Set expected VRAM per GPU, such as 12g"),
+            ("t", "Cycle the GPU model filter used by automatic search"),
             ("r", "Reset Add defaults or restore original Edit values"),
             ("Enter / Esc", "Submit the exact preview or cancel"),
             ("", "EDIT IS LIMITED TO RESERVATIONS THAT HAVE NOT STARTED"),
@@ -229,6 +232,7 @@ class TuiState:
     add_selected_gpus: set[int] = field(default_factory=set)
     add_booking_mode: str = MODE_SHARED
     add_expected_memory_mb: Optional[int] = None
+    add_model_filter: str = ""
     add_share_units: int = 1
     gpu_memory_capacity_mb: dict[int, int] = field(default_factory=dict)
     gpu_memory_free_mb: dict[int, int] = field(default_factory=dict)
@@ -1099,6 +1103,8 @@ def _editor_banner_text(
     local_end = preview.end.astimezone()
     status = "READY" if preview.valid else "BLOCKED"
     memory = _editor_memory_label(state)
+    if state.add_model_filter:
+        memory += f" | Model {state.add_model_filter}"
     return (
         f" {operation} {mode} | {len(preview.selected_gpus)} GPU [{gpu_text}] | "
         f"{_weekday_label(local_start)} {local_start:%m-%d %H:%M}->{local_end:%H:%M} | "
@@ -1845,6 +1851,7 @@ def _start_add_select(config: Config, state: TuiState) -> None:
     )
     state.add_booking_mode = MODE_SHARED
     state.add_expected_memory_mb = None
+    state.add_model_filter = ""
     state.add_share_units = 1
     if config.enabled_gpus:
         state.message = "Add: 1-9/f finds earliest from NOW; arrows set a new search start"
@@ -1901,6 +1908,7 @@ def _load_edit_state(config: Config, state: TuiState, reservation: dict) -> None
     state.add_booking_mode = reservation.get("mode") if reservation.get("mode") in {MODE_SHARED, MODE_EXCLUSIVE} else MODE_SHARED
     raw_memory = reservation.get("expected_memory_mb")
     state.add_expected_memory_mb = int(raw_memory) if raw_memory is not None else None
+    state.add_model_filter = ""
     state.add_share_units = reservation_share_units(reservation, config.max_shared_users)
     state.message = (
         "running reservation: resources and elapsed time locked; adjust end with [ ]"
@@ -2057,6 +2065,9 @@ def _handle_add_key(
         state.add_booking_mode = MODE_EXCLUSIVE
         _clear_editor_feedback(state)
         return
+    if key in (ord("t"), ord("T")):
+        _cycle_model_filter(config, state)
+        return
     if key in (ord("m"), ord("M")):
         if stdscr is None:
             state.message = "press m in the live TUI to enter expected memory"
@@ -2212,6 +2223,24 @@ def _handle_add_key(
         state.error = False
 
 
+def _cycle_model_filter(config: Config, state: TuiState) -> None:
+    """Step the automatic-search model filter through the models present."""
+    models = sorted(models_by_name(config, cached_device_names(config)))
+    if not models:
+        state.message = "no GPU model names are known; the identity cache is unavailable"
+        state.error = True
+        return
+    choices = ["", *models]
+    current = choices.index(state.add_model_filter) if state.add_model_filter in choices else 0
+    state.add_model_filter = choices[(current + 1) % len(choices)]
+    state.message = (
+        f"automatic search uses GPUs matching {state.add_model_filter!r}"
+        if state.add_model_filter
+        else "automatic search uses any GPU model"
+    )
+    state.error = False
+
+
 def _find_add_slot(
     config: Config,
     store: LedgerStore,
@@ -2257,6 +2286,16 @@ def _find_add_slot(
         minutes=max(1, state.add_duration_steps) * state.booking_slot_minutes
     )
     mode = state.add_booking_mode if state.add_booking_mode in {MODE_SHARED, MODE_EXCLUSIVE} else MODE_SHARED
+    try:
+        excluded = apply_model_filter(
+            config,
+            None if fixed_gpus else (state.add_model_filter or None),
+            count=count,
+        ).excluded_gpus
+    except BookingError as exc:
+        state.message = str(exc)
+        state.error = True
+        return
     ledger = _availability_ledger(store.load(), state, at=now)
     advice = build_gpu_advice(config)
     if advice.memory_capacities_mb:
@@ -2273,12 +2312,14 @@ def _find_add_slot(
             mode=mode,
             expected_memory_mb=state.add_expected_memory_mb,
             share_units=state.add_share_units,
+            excluded_gpus=excluded,
         )
         if not fixed_gpus
         else AllocatorDecision(list(advice.order), dict(advice.scores), "fixed-gpu")
     )
     search_arguments = {
         "preferred_gpus": selected if fixed_gpus else None,
+        "excluded_gpus": excluded,
         "gpu_order": allocator.order,
         "gpu_scores": allocator.scores,
         "expected_memory_mb": state.add_expected_memory_mb,

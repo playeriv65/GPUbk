@@ -103,6 +103,7 @@ bk 2 1h30m -m 12g               # 12 GiB expected VRAM per GPU
 bk 1 1h -s 2                    # request two integer shared slots per GPU
 bk s 1 2h -g 3                  # explicit shared mode on GPU 3
 bk 1 1h -e 2,3                  # automatic placement, except GPUs 2 and 3
+bk 2 1h --model "server edition" # two GPUs whose model name contains the text
 bk x 2 4h                        # exclusive mode
 bk 1 1h -t +30m                 # human-friendly relative time
 bk 1 1h --at "tomorrow 09:00"   # local wall-clock time

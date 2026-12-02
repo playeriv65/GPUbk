@@ -14,6 +14,7 @@ COLLECTOR_STATES = frozenset({"running", "degraded", "stopped"})
 MAX_MONITOR_ID_LENGTH = 128
 MAX_HOSTNAME_LENGTH = 255
 MAX_SOURCE_LENGTH = 64
+MAX_DEVICE_NAME_LENGTH = 128
 MAX_PID = 2**31 - 1
 MIN_STALE_AFTER_SECONDS = 30.0
 STALE_HEARTBEAT_MULTIPLIER = 3.0
@@ -89,6 +90,12 @@ def validate_collector_document(payload: object) -> dict:
         gpu = _bounded_int(device.get("gpu"), f"devices[{position}].gpu", 0, MAX_GPU_COUNT - 1)
         indices.append(gpu)
         _bounded_text(device.get("source"), f"devices[{position}].source", MAX_SOURCE_LENGTH)
+        if "device_name" in device:
+            _bounded_text(
+                device["device_name"],
+                f"devices[{position}].device_name",
+                MAX_DEVICE_NAME_LENGTH,
+            )
         for key in (
             "device_telemetry",
             "process_telemetry",

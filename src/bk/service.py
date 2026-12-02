@@ -11,6 +11,7 @@ from .admin_info import administrator_info
 from .advisor import GpuAdvice, build_gpu_advice
 from .allocator import AllocatorDecision, apply_external_allocator
 from .config import Config
+from .gpu_model import apply_model_filter
 from .granularity import floor_to_slot, is_slot_aligned, slot_phrase
 from .ledger_schema import MAX_EDIT_OPERATIONS_PER_RESERVATION
 from .host_resources import normalize_host_budget
@@ -27,6 +28,7 @@ from .node_identity import stable_node_identity
 from .policy import DAEMON_POLICY_EXIT_CODE, validate_ledger_policy
 from .scheduler import (
     add_booking,
+    booking_end,
     cancel_booking,
     edit_booking,
     find_applied_create,
@@ -90,6 +92,7 @@ def submit_booking(
     mode: str = MODE_SHARED,
     preferred_gpus: Optional[Sequence[int]] = None,
     excluded_gpus: Optional[Sequence[int]] = None,
+    model: Optional[str] = None,
     expected_memory_mb: Optional[int] = None,
     share_units: Optional[int] = None,
     allow_queue: bool = True,
@@ -101,6 +104,13 @@ def submit_booking(
     host_memory_mb: Optional[int] = None,
 ) -> BookingSubmission:
     generated_at = utc_now()
+    excluded_gpus = apply_model_filter(
+        config,
+        model,
+        preferred_gpus=preferred_gpus,
+        excluded_gpus=excluded_gpus,
+        count=count,
+    ).excluded_gpus
     effective_start = (
         normalize_queue_start(start_at, generated_at, config.slot_minutes)
         if allow_queue
@@ -272,6 +282,7 @@ def submit_edit(
     mode: Optional[str] = None,
     preferred_gpus: Optional[Sequence[int]] = None,
     excluded_gpus: Optional[Sequence[int]] = None,
+    model: Optional[str] = None,
     count: Optional[int] = None,
     expected_memory_mb: Optional[int] = None,
     update_expected_memory: bool = False,
@@ -302,6 +313,13 @@ def submit_edit(
         raise BookingError("GPU count must be >= 1")
     if duration_seconds is not None and duration_seconds <= 0:
         raise BookingError("duration must be positive")
+    excluded_gpus = apply_model_filter(
+        config,
+        model,
+        preferred_gpus=preferred_gpus,
+        excluded_gpus=excluded_gpus,
+        count=count if count is not None else len(reservation.get("gpus", [])),
+    ).excluded_gpus
 
     current_start = _reservation_datetime(reservation, "start_at")
     current_end = _reservation_datetime(reservation, "end_at")
@@ -559,6 +577,7 @@ def agent_capabilities(config: Config) -> dict:
         "external_allocator_is_advisory": True,
         "external_allocator_configured": bool(config.allocator_command),
         "request_gpu_exclusions": True,
+        "request_gpu_model_filter": True,
         "administrator_gpu_eligibility_policy": True,
         "federated_node_identity": True,
     }
@@ -681,6 +700,7 @@ def recommend_booking(
     mode: str = MODE_SHARED,
     preferred_gpus: Optional[Sequence[int]] = None,
     excluded_gpus: Optional[Sequence[int]] = None,
+    model: Optional[str] = None,
     expected_memory_mb: Optional[int] = None,
     share_units: Optional[int] = None,
     allow_queue: bool = True,
@@ -689,6 +709,15 @@ def recommend_booking(
     host_memory_mb: Optional[int] = None,
 ) -> dict:
     budget = normalize_host_budget(config, host_cpus, host_memory_mb)
+    requested_exclusions = excluded_gpus
+    selection = apply_model_filter(
+        config,
+        model,
+        preferred_gpus=preferred_gpus,
+        excluded_gpus=excluded_gpus,
+        count=count,
+    )
+    excluded_gpus = selection.excluded_gpus
     generated_at = utc_now()
     effective_start = (
         normalize_queue_start(start_at, generated_at, config.slot_minutes)
@@ -788,7 +817,10 @@ def recommend_booking(
             "preferred_gpus": list(preferred_gpus)
             if preferred_gpus is not None
             else None,
-            "excluded_gpus": list(excluded_gpus) if excluded_gpus is not None else [],
+            "excluded_gpus": (
+                list(requested_exclusions) if requested_exclusions is not None else []
+            ),
+            "model": selection.model,
             "expected_memory_mb_per_gpu": expected_memory_mb,
             "share_units_per_gpu": effective_share_units
             if mode == MODE_SHARED
@@ -800,7 +832,7 @@ def recommend_booking(
         },
         "available": slot is not None,
         "recommendation": None,
-        "nearest_available": _slot_dict(nearest, duration)
+        "nearest_available": _slot_dict(nearest, duration, generated_at, config.slot_minutes)
         if slot is None and nearest is not None
         else None,
         "warnings": [],
@@ -817,7 +849,9 @@ def recommend_booking(
         return response
 
     scheduled_start, gpus = slot
-    scheduled_end = scheduled_start + duration
+    scheduled_end = booking_end(
+        scheduled_start, duration, generated_at, config.slot_minutes
+    )
     fake_reservation = {
         "id": "recommendation",
         "uid": actor.uid,
@@ -1240,14 +1274,16 @@ def _validate_recommendation_request(
     return normalized_share_units
 
 
-def _slot_dict(slot, duration: timedelta) -> Optional[dict]:
+def _slot_dict(
+    slot, duration: timedelta, now: datetime, slot_minutes: int
+) -> Optional[dict]:
     if slot is None:
         return None
     start, gpus = slot
     return {
         "gpus": list(gpus),
         "start_at": to_iso(start),
-        "end_at": to_iso(start + duration),
+        "end_at": to_iso(booking_end(start, duration, now, slot_minutes)),
     }
 
 

@@ -20,7 +20,14 @@ from .admin_info import administrator_display_lines, administrator_info
 from .advisor import GpuAdvice, build_gpu_advice
 from .config import CONFIG_ENV_MAP, CONFIG_VERSION, Config, load_config
 from .fileio import open_existing_regular
-from .gpu import cuda_visible_device_tokens, snapshot
+from .device_identity import cached_device_names
+from .gpu import (
+    UNKNOWN_DEVICE_NAME,
+    cuda_visible_device_tokens,
+    device_model_name,
+    snapshot,
+)
+from .gpu_model import apply_model_filter, short_model_labels
 from .identity import current_actor
 from .joblogs import WorkerBusyError, JobLogCleanupResult, cleanup_job_logs, job_log_paths
 from .monitor import (
@@ -52,6 +59,7 @@ from .presets import (
 )
 from .schedule_index import ReservationIndex
 from .scheduler import (
+    booking_end,
     exclusive_blocks_for_uid,
     find_applied_operation,
     find_earliest_slot,
@@ -697,6 +705,17 @@ def _maybe_print_preset_suggestion(store: LedgerStore, actor: Actor) -> None:
     print(f"saved preset: {saved['name']} (next time: `bk p {saved['name']}`)")
 
 
+def _add_model_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--model",
+        metavar="TEXT",
+        help=(
+            "only use GPUs whose model name contains TEXT (case-insensitive), "
+            "for example --model 'server edition'; names are listed by `bk st`"
+        ),
+    )
+
+
 def _book_command(
     argv: List[str],
     mode: str,
@@ -738,6 +757,7 @@ def _book_command(
         dest="exclude_gpu",
         help="comma separated GPU indexes to avoid during automatic selection",
     )
+    _add_model_argument(parser)
     parser.add_argument("-m", "--mem", help="expected memory on each GPU, for example 12g or 4096m")
     _add_share_arguments(parser, config)
     parser.add_argument("--op-id", help="idempotency key for agents and retry-safe scripts")
@@ -781,6 +801,7 @@ def _book_command(
         mode=mode,
         preferred_gpus=preferred,
         excluded_gpus=excluded,
+        model=args.model,
         allow_queue=args.start is None and args.at is None,
         operation_id=args.op_id,
         command_argv=command_argv,
@@ -921,6 +942,7 @@ def _slots_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         dest="exclude_gpu",
         help="GPU indexes to avoid during automatic search",
     )
+    _add_model_argument(parser)
     parser.add_argument("-m", "--mem", help="expected VRAM on each GPU, e.g. 12g")
     _add_share_arguments(parser, config)
     parser.add_argument("--limit", type=int, default=5, help="number of alternatives to show (default: 5)")
@@ -947,6 +969,16 @@ def _slots_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     invalid_excluded = [gpu for gpu in excluded if gpu < 0 or gpu >= config.gpu_count]
     if invalid_excluded:
         raise ValueError(f"GPU IDs must be between 0 and {config.gpu_count - 1}")
+    excluded.update(
+        apply_model_filter(
+            config,
+            args.model,
+            preferred_gpus=preferred,
+            excluded_gpus=sorted(excluded),
+            count=args.count,
+        ).excluded_gpus
+        or ()
+    )
     if preferred is not None:
         if len(preferred) != args.count:
             raise ValueError("--gpu count must match requested GPU count")
@@ -1027,8 +1059,11 @@ def _slots_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         print(f"{'#':>2} {'GPUs':<12} {'Start':<22} {'End':<22} {'Live':<9} {'Free now':>10}")
     else:
         print(f"{'#':>2} {'GPUs':<8} {'Start':<11} {'End':<11} {'Live':<7} {'Free':>8}")
+    slots_now = utc_now()
     for index, (scheduled_start, _priority, _score, gpus) in enumerate(options, 1):
-        scheduled_end = scheduled_start + duration
+        scheduled_end = booking_end(
+            scheduled_start, duration, slots_now, config.slot_minutes
+        )
         states = [advice.live_states[gpu].status for gpu in gpus]
         live = "idle" if all(state == "idle" for state in states) else ("busy" if "busy" in states else "unknown")
         free_values = [
@@ -1715,6 +1750,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         dest="exclude_gpu",
         help="GPU indexes to avoid during automatic selection",
     )
+    _add_model_argument(recommend_parser)
     recommend_parser.add_argument("--mem", help="expected memory per GPU, e.g. 12g")
     recommend_parser.add_argument("--cpus", type=int)
     recommend_parser.add_argument("--ram", help="declared host RAM, e.g. 32g")
@@ -1736,6 +1772,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         dest="exclude_gpu",
         help="GPU indexes to avoid while reallocating",
     )
+    _add_model_argument(edit_parser)
     edit_parser.add_argument("--count", type=int, help="new GPU count with automatic selection")
     edit_parser.add_argument("--mode", choices=["s", "shared", "x", "exclusive"])
     edit_parser.add_argument("--mem", help="new expected memory per GPU; use - to clear")
@@ -1780,6 +1817,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                     if args.exclude_gpu
                     else None
                 ),
+                model=args.model,
                 expected_memory_mb=parse_memory_mb(args.mem) if args.mem else None,
                 share_units=_share_units_from_args(args, config, mode),
                 allow_queue=args.start is None,
@@ -1795,6 +1833,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                     args.start,
                     args.gpu,
                     args.exclude_gpu,
+                    args.model,
                     args.count,
                     args.mode,
                     args.mem,
@@ -1832,6 +1871,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                     if args.exclude_gpu
                     else None
                 ),
+                model=args.model,
                 count=args.count,
                 expected_memory_mb=expected_memory_mb,
                 update_expected_memory=args.mem is not None,
@@ -2527,7 +2567,7 @@ def _add_interactive(config: Config, store: LedgerStore) -> int:
     count = values["count"]
     duration = values["duration"]
     start, allow_queue = values["start"]
-    preferred, excluded = values["placement"]
+    preferred, excluded, model = values["placement"]
     expected_memory_mb = values["memory"]
     share_units = values["share"]
     command_argv = values["command"]
@@ -2548,6 +2588,8 @@ def _add_interactive(config: Config, store: LedgerStore) -> int:
     print(f"  mode={mode_raw} GPUs={count} ({gpu_text}) duration={_duration_compact(duration)}")
     if excluded:
         print(f"  excluded GPUs={','.join(map(str, excluded))}")
+    if model:
+        print(f"  GPU model contains {model!r}")
     if mode_raw == MODE_SHARED:
         print(f"  share={share_text(share_units, config.max_shared_users)} per GPU")
     queue_note = " (queued earliest)" if recommendation["queued"] else ""
@@ -2574,6 +2616,7 @@ def _add_interactive(config: Config, store: LedgerStore) -> int:
         mode=mode_raw,
         preferred_gpus=preferred,
         excluded_gpus=excluded,
+        model=model,
         expected_memory_mb=expected_memory_mb,
         share_units=share_units if mode_raw == MODE_SHARED else None,
         allow_queue=allow_queue,
@@ -2652,7 +2695,7 @@ def _guided_booking_fields(
             lambda values: (
                 "GPU choice [auto | fixed "
                 f"{','.join(map(str, config.enabled_gpus[: values['count']]))}"
-                " | except 2,3] (auto): "
+                " | except 2,3 | model server] (auto): "
             ),
             lambda raw, values: _guided_placement(
                 raw,
@@ -2726,7 +2769,7 @@ def _guided_edit_fields(
         (
             "placement",
             lambda _values: (
-                f"GPU choice [keep {current_gpus} | fixed 0,1 | auto | except 2,3] "
+                f"GPU choice [keep {current_gpus} | fixed 0,1 | auto | except 2,3 | model server] "
                 "(keep): "
             ),
             lambda raw, _values: _guided_optional_placement(
@@ -2845,7 +2888,7 @@ def _guided_share_prompt(
     if values["mode"] == MODE_EXCLUSIVE:
         return "shared slots [not used by exclusive] (Enter): "
     start, _allow_queue = values["start"]
-    preferred, excluded_values = values["placement"]
+    preferred, excluded_values, _model = values["placement"]
     excluded = set(excluded_values)
     gpus = (
         preferred
@@ -2882,7 +2925,7 @@ def _guided_edit_share_prompt(
         duration = timedelta(seconds=values["duration"])
     placement = values.get("placement")
     if placement is not None:
-        preferred, excluded_values = placement
+        preferred, excluded_values, _model = placement
         excluded = set(excluded_values)
         gpus = (
             preferred
@@ -3024,11 +3067,14 @@ def _guided_placement(
     count: int,
     gpu_count: int,
     disabled_gpus=(),
-) -> tuple[Optional[List[int]], List[int]]:
+) -> tuple[Optional[List[int]], List[int], Optional[str]]:
     text = raw.strip()
     lowered = text.lower()
     if not text or lowered == "auto":
-        return None, []
+        return None, [], None
+    model = _placement_model_text(text)
+    if model is not None:
+        return None, [], model
     excluded_text = _placement_exclusion_text(text)
     if excluded_text is not None:
         excluded = _guided_optional_gpus(excluded_text, gpu_count)
@@ -3040,29 +3086,32 @@ def _guided_placement(
             raise ValueError(
                 f"only {eligible} GPU(s) remain after exclusions; request {count}"
             )
-        return None, excluded
+        return None, excluded, None
     if lowered.startswith("fixed "):
         text = text[6:].strip()
-    return _guided_gpus(text, count, gpu_count, disabled_gpus), []
+    return _guided_gpus(text, count, gpu_count, disabled_gpus), [], None
 
 
 def _guided_optional_placement(
     raw: str,
     gpu_count: int,
     disabled_gpus=(),
-) -> Optional[tuple[Optional[List[int]], List[int]]]:
+) -> Optional[tuple[Optional[List[int]], List[int], Optional[str]]]:
     text = raw.strip()
     lowered = text.lower()
     if not text:
         return None
     if lowered == "auto":
-        return None, []
+        return None, [], None
+    model = _placement_model_text(text)
+    if model is not None:
+        return None, [], model
     excluded_text = _placement_exclusion_text(text)
     if excluded_text is not None:
         excluded = _guided_optional_gpus(excluded_text, gpu_count)
         if excluded is None:
             raise ValueError("enter GPU IDs after 'except', for example except 2,3")
-        return None, sorted(set(excluded) - set(disabled_gpus))
+        return None, sorted(set(excluded) - set(disabled_gpus)), None
     if lowered.startswith("fixed "):
         text = text[6:].strip()
     gpus = _guided_optional_gpus(text, gpu_count)
@@ -3071,7 +3120,16 @@ def _guided_optional_placement(
         raise ValueError(
             f"GPU {','.join(map(str, disabled))} disabled by the administrator"
         )
-    return gpus, []
+    return gpus, [], None
+
+
+def _placement_model_text(value: str) -> Optional[str]:
+    head, _, rest = value.partition(" ")
+    if head.lower() != "model":
+        return None
+    if not rest.strip():
+        raise ValueError("enter a model name after 'model', for example model server")
+    return rest.strip()
 
 
 def _placement_exclusion_text(value: str) -> Optional[str]:
@@ -3121,7 +3179,7 @@ def _guided_booking_preview(
     values: dict,
 ) -> dict:
     start, allow_queue = values["start"]
-    preferred, excluded = values["placement"]
+    preferred, excluded, model = values["placement"]
     preview = recommend_booking(
         config,
         store,
@@ -3132,6 +3190,7 @@ def _guided_booking_preview(
         mode=values["mode"],
         preferred_gpus=preferred,
         excluded_gpus=excluded,
+        model=model,
         expected_memory_mb=values["memory"],
         share_units=(
             values["share"] if values["mode"] == MODE_SHARED else None
@@ -3249,6 +3308,7 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         dest="exclude_gpu",
         help="GPU indexes to avoid while automatically reallocating",
     )
+    _add_model_argument(parser)
     parser.add_argument("-c", "--count", type=int)
     parser.add_argument("--mode", choices=["s", MODE_SHARED, "x", MODE_EXCLUSIVE])
     parser.add_argument("-m", "--mem", help="expected memory per GPU; use - to clear")
@@ -3266,6 +3326,7 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
             args.at,
             args.gpu,
             args.exclude_gpu,
+            args.model,
             args.count is not None,
             args.mode,
             args.mem,
@@ -3299,6 +3360,7 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         mode=edit_mode,
         preferred_gpus=preferred,
         excluded_gpus=excluded,
+        model=args.model,
         count=args.count,
         allow_queue=args.queue,
         expected_memory_mb=expected_memory_mb,
@@ -3339,8 +3401,9 @@ def _edit_interactive(config: Config, store: LedgerStore, reservation_id: str, a
     if placement is None:
         preferred = None
         excluded = None
+        model = None
     else:
-        preferred, excluded = placement
+        preferred, excluded, model = placement
     count = values["count"]
     expected_memory_mb, update_expected_memory = values["memory"]
     share_units, update_share_units = values["share"]
@@ -3354,6 +3417,8 @@ def _edit_interactive(config: Config, store: LedgerStore, reservation_id: str, a
         changes.append(f"start={format_local(start)}")
     if placement is not None and preferred is not None:
         changes.append(f"GPU={','.join(map(str, preferred))}")
+    elif placement is not None and model:
+        changes.append(f"GPU=automatic with model containing {model!r}")
     elif placement is not None and excluded:
         changes.append(f"GPU=automatic except {','.join(map(str, excluded))}")
     elif placement is not None:
@@ -3393,6 +3458,7 @@ def _edit_interactive(config: Config, store: LedgerStore, reservation_id: str, a
         mode=mode,
         preferred_gpus=preferred,
         excluded_gpus=excluded,
+        model=model,
         count=count,
         allow_queue=allow_queue,
         expected_memory_mb=expected_memory_mb,
@@ -4957,11 +5023,19 @@ def _print_status(
         for line in wrap_display_text(message, terminal_width, subsequent_indent="  "):
             print(style(line, role, enabled=colors))
     print(style("GPU status", "heading", enabled=colors))
+    cached_names = cached_device_names(config)
+    model_labels = short_model_labels(
+        {
+            gpu.index: cached_names.get(gpu.index) or device_model_name(gpu)
+            for gpu in gpu_snapshots
+        }
+    )
+    model_width = min(24, max([14, *(len(label) for label in model_labels.values())]))
     wide_status = terminal_width >= 88
     wide_reservations = terminal_width >= 124
     if wide_status:
         gpu_header = (
-            f"{'GPU':<4} {'Model':<14} {'Util':>5} {'VRAM free/total':>16} "
+            f"{'GPU':<4} {'Model':<{model_width}} {'Util':>5} {'VRAM free/total':>16} "
             f"{'Proc':>4} {'State':<10} {'Used':>4} {'Max':>3} {'X-free':<11}"
         )
     else:
@@ -5003,7 +5077,7 @@ def _print_status(
         x_free = _compact_local_time(_next_exclusive_free(active, gpu.index, now), now)
         if wide_status:
             print(
-                f"{gpu.index:<4} {_clip_text(gpu.name, 14):<14} {util:>5} {mem:>16} "
+                f"{gpu.index:<4} {_clip_text(model_labels.get(gpu.index) or UNKNOWN_DEVICE_NAME, model_width):<{model_width}} {util:>5} {mem:>16} "
                 f"{len(workload_rows):>4} {state_column} {share:>4} "
                 f"{config.max_shared_users:>3} {x_free:<11}"
             )

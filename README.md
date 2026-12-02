@@ -48,7 +48,13 @@ bk x 1 2h --gpu 1 -- python benchmark.py
 ```
 
 `GPU 1` is a device index; positional `bk 1` is a GPU count. Always provide
-`--gpu 1` when a specific device was requested. Future reservations remain
+`--gpu 1` when a specific device was requested. To book by count and model
+instead, add `--model TEXT`, a case-insensitive substring of the GPU model name
+(for example `bk 2 1h --model "server edition"`); the allocator picks the best
+idle matching devices. `bk st` and `bk agent context` list each GPU's model name.
+Both styles are first-class: use a model for ordinary work and an index for
+systems experiments. The model filter reads the monitor's cached device
+identity, so it works while sampling is paused. Future reservations remain
 invisible until their start; expiry and service failure clear new visibility.
 Existing CUDA programs retain their inherited environment and device contexts.
 

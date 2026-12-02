@@ -74,6 +74,10 @@ process-identity capability remains readable but is classified as degraded until
 a current monitor replaces it. `process_identity_gap` is empty on an idle GPU;
 it becomes populated only when process telemetry is unavailable or a currently
 observed process cannot be attributed.
+Each heartbeat device may carry an additive `device_name` (printable ASCII, at most 128
+characters) beside its UUID. It is retained while sampling is paused, so model-filtered
+booking (`--model`) reads it from the cached identity and never from a live sample. A
+device without `device_name` has an unknown model and is not eligible for a model filter.
 `clock-skew`, `invalid`, and `incompatible` remain explicit rather than being
 treated as fresh data. A fresh heartbeat covering a different number of GPUs
 than the active policy is `topology-mismatch` and is also not current. These

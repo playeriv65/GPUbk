@@ -5,18 +5,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shlex
-import stat
 from collections.abc import Sequence
 from datetime import datetime
 from importlib import resources
 from pathlib import Path
 
-from .collector_status import classify_collector_document
 from .config import Config
-from .fileio import open_existing_regular
-from .gpu import GpuSnapshot, has_stable_device_identifier, snapshot
+from .device_identity import load_cached_devices
+from .gpu import has_stable_device_identifier
 from .identity import current_actor
 from .models import STATUS_ACTIVE, Actor, BookingError
 from .policy import validate_ledger_policy
@@ -24,7 +21,6 @@ from .storage import LedgerStore
 from .timeparse import parse_iso, to_iso, utc_now
 
 ENV_SCHEMA_VERSION = "gpubk.env.v1"
-MAX_COLLECTOR_BYTES = 1024 * 1024
 
 
 def environment_payload(
@@ -142,50 +138,7 @@ def run_shell_cli(argv: Sequence[str]) -> int:
 
 
 def _device_tokens(config: Config, selected: list[int], now: datetime) -> list[str]:
-    if os.environ.get("BK_GPU_SIM_FILE") and config.broker_socket is None:
-        devices = snapshot(config)
-        by_index = {item.index: item for item in devices if item.source == "simulation"}
-    else:
-        path = config.data_dir / "usage" / "collector.json"
-        fd = open_existing_regular(path)
-        with os.fdopen(fd, "r", encoding="utf-8") as stream:
-            metadata = os.fstat(stream.fileno())
-            owner = (
-                config.monitor_uid
-                if config.monitor_uid is not None
-                else config.broker_uid
-                if config.broker_uid is not None
-                else config.config_owner_uid
-                if config.config_owner_uid is not None
-                else os.getuid()
-            )
-            if metadata.st_uid != owner or stat.S_IMODE(metadata.st_mode) & 0o022:
-                raise BookingError(
-                    "collector snapshot is not owned by the configured monitor or is writable by others"
-                )
-            raw = stream.read(MAX_COLLECTOR_BYTES + 1)
-        if len(raw) > MAX_COLLECTOR_BYTES:
-            raise BookingError("collector snapshot exceeds its size limit")
-        collector = classify_collector_document(
-            json.loads(raw), now=now, expected_gpu_count=config.gpu_count
-        )
-        if collector.get("fresh") is not True:
-            raise BookingError(
-                f"device identity snapshot is unavailable: {collector['state']}"
-            )
-        by_index = {
-            item["gpu"]: GpuSnapshot(
-                index=item["gpu"],
-                name="cached",
-                device_uuid=item.get("device_uuid", ""),
-            )
-            for item in collector["devices"]
-            if item.get("stable_device_identifier") is True
-            and (
-                item.get("device_telemetry") is True
-                or item.get("identity_only") is True
-            )
-        }
+    by_index = load_cached_devices(config, now)
     tokens = []
     for gpu in selected:
         device = by_index.get(gpu)

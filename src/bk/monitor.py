@@ -18,6 +18,7 @@ from .collector_status import collector_document, safe_hostname
 from .config import Config, validate_monitor_timing
 from .gpu import (
     GpuSnapshot,
+    device_model_name,
     has_process_telemetry,
     has_process_utilization,
     has_stable_device_identifier,
@@ -361,6 +362,7 @@ class UsageMonitor:
                 (
                     item["gpu"],
                     item["source"],
+                    item.get("device_name", ""),
                     item["device_telemetry"],
                     item["stable_device_identifier"],
                     item["process_telemetry"],
@@ -867,24 +869,26 @@ def _collector_devices(
         process_telemetry = bool(
             device_telemetry and device is not None and has_process_telemetry(device)
         )
-        result.append(
-            {
-                "gpu": gpu,
-                "source": source,
-                "device_uuid": device.device_uuid if device is not None else "",
-                "identity_only": source == "identity-cache",
-                "device_telemetry": device_telemetry,
-                "stable_device_identifier": bool(
-                    device is not None and has_stable_device_identifier(device)
-                ),
-                "process_telemetry": process_telemetry,
-                "process_utilization": bool(
-                    process_telemetry
-                    and device is not None
-                    and has_process_utilization(device)
-                ),
-            }
-        )
+        entry = {
+            "gpu": gpu,
+            "source": source,
+            "device_uuid": device.device_uuid if device is not None else "",
+            "identity_only": source == "identity-cache",
+            "device_telemetry": device_telemetry,
+            "stable_device_identifier": bool(
+                device is not None and has_stable_device_identifier(device)
+            ),
+            "process_telemetry": process_telemetry,
+            "process_utilization": bool(
+                process_telemetry
+                and device is not None
+                and has_process_utilization(device)
+            ),
+        }
+        model_name = device_model_name(device)
+        if model_name:
+            entry["device_name"] = model_name
+        result.append(entry)
     return result
 
 

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Dict, List, Optional, Sequence
 
 from .config import Config
+from .device_identity import cached_device_names
 from .gpu import (
+    UNKNOWN_DEVICE_NAME,
     GpuSnapshot,
+    device_model_name,
     has_process_telemetry,
     has_process_utilization,
     has_stable_device_identifier,
@@ -32,6 +35,7 @@ class GpuAdvice:
     historical_loads: Dict[int, HistoricalGpuLoad]
     scores: Dict[int, float]
     order: List[int]
+    device_names: Dict[int, str] = field(default_factory=dict)
 
     @property
     def memory_capacities_mb(self) -> Dict[int, int]:
@@ -53,6 +57,7 @@ class GpuAdvice:
                     self.live_states[index],
                     self.historical_loads[index],
                     self.scores[index],
+                    self.device_names.get(index),
                 )
                 for index in sorted(self.live_states)
             ],
@@ -91,6 +96,7 @@ def build_gpu_advice(
         historical_loads=historical,
         scores=scores,
         order=gpu_selection_order(live, scores),
+        device_names=cached_device_names(config, generated_at),
     )
 
 
@@ -100,13 +106,16 @@ def _gpu_advice_dict(
     live: GpuLiveState,
     historical: HistoricalGpuLoad,
     score: float,
+    cached_name: Optional[str] = None,
 ) -> dict:
     total = snapshot_item.memory_total_mb if snapshot_item is not None else 0
     used = snapshot_item.memory_used_mb if snapshot_item is not None else 0
     memory_known = total > 0
     return {
         "index": index,
-        "name": snapshot_item.name if snapshot_item is not None else "unknown",
+        "name": cached_name
+        or device_model_name(snapshot_item)
+        or UNKNOWN_DEVICE_NAME,
         "temperature_c": snapshot_item.temperature_c if snapshot_item is not None else None,
         "score": score,
         "live": {
