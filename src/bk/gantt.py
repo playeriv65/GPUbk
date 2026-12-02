@@ -10,7 +10,7 @@ from .timeparse import parse_iso
 
 MODE_COLORS = {"exclusive": "#3b6fd8", "shared": "#3aa76d"}
 ROW_HEIGHT = 0.8
-FONT_SIZE = 13
+FONT_SIZE = 17
 
 
 def render_gantt(
@@ -39,7 +39,7 @@ def render_gantt(
     end = local_start + timedelta(seconds=window_seconds)
     rows = {gpu: position for position, gpu in enumerate(gpus)}
     labels: list[tuple[float, float, int, str]] = []
-    figure, axes = plt.subplots(figsize=(9, 0.62 * len(gpus) + 1.4), dpi=220)
+    figure, axes = plt.subplots(figsize=(13, 0.8 * len(gpus) + 1.6), dpi=220)
     for reservation in reservations:
         bar_start = max(parse_iso(reservation["start_at"]).astimezone(), local_start)
         bar_end = min(parse_iso(reservation["end_at"]).astimezone(), end)
@@ -94,7 +94,7 @@ def render_gantt(
         loc="upper right",
         fontsize=FONT_SIZE - 1,
         frameon=False,
-        bbox_to_anchor=(1, 1.1),
+        bbox_to_anchor=(1, 1.07),
         ncol=2,
     )
     axes.set_title(
@@ -118,18 +118,23 @@ def _short_model(label: str) -> str:
 
 
 def _place_labels(figure, axes, labels) -> None:
-    """Write each owner inside its bar, or beside it when the bar is too short."""
+    """Centre each owner on its bar; an outline keeps text that overflows readable."""
+    from matplotlib import patheffects
+
     x_min, x_max = axes.get_xlim()
-    axes_width_px = axes.get_window_extent().width
+    data_per_px = (x_max - x_min) / axes.get_window_extent().width
     char_px = FONT_SIZE * 0.62 * figure.dpi / 72
+    outline = [patheffects.withStroke(linewidth=2.5, foreground="#1d2b4f")]
     for left, width, row, owner in labels:
-        text_px = len(owner) * char_px + 8
-        if width / (x_max - x_min) * axes_width_px >= text_px:
-            x, align, color = left + width / 2, "center", "white"
-        elif left + width + text_px / axes_width_px * (x_max - x_min) <= x_max:
-            x, align, color = left + width, "left", "#222222"
-            owner = f" {owner}"
-        else:
-            x, align, color = left, "right", "#222222"
-            owner = f"{owner} "
-        axes.text(x, row, owner, ha=align, va="center", fontsize=FONT_SIZE, color=color)
+        half = len(owner) * char_px / 2 * data_per_px
+        x = min(max(left + width / 2, x_min + half), x_max - half)
+        axes.text(
+            x,
+            row,
+            owner,
+            ha="center",
+            va="center",
+            fontsize=FONT_SIZE,
+            color="white",
+            path_effects=outline,
+        )
