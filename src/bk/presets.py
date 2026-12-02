@@ -166,6 +166,8 @@ def profile_from_reservation(reservation: dict) -> dict:
         "preferred_gpus": None,
         "excluded_gpus": [],
     }
+    if reservation.get("quiet"):
+        profile["quiet"] = True
     return validate_profile(profile)
 
 
@@ -229,7 +231,10 @@ def validate_profile(value: object) -> dict:
         raise ValueError("preset preferred_gpus must match preset count")
     if preferred is not None and set(preferred) & set(excluded):
         raise ValueError("preset GPUs cannot be both preferred and excluded")
-    return {
+    quiet = value.get("quiet", False)
+    if not isinstance(quiet, bool):
+        raise ValueError("preset quiet must be a boolean")
+    profile = {
         "mode": mode,
         "count": count,
         "duration_seconds": duration,
@@ -238,6 +243,9 @@ def validate_profile(value: object) -> dict:
         "preferred_gpus": preferred,
         "excluded_gpus": excluded,
     }
+    if quiet:
+        profile["quiet"] = True
+    return profile
 
 
 def validate_preset_name(value: object) -> str:

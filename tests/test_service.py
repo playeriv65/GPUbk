@@ -158,6 +158,8 @@ class AgentServiceTests(unittest.TestCase):
         self.assertEqual(
             context["policy"]["monitoring"],
             {
+                "quiet_sample_interval_seconds": 1800,
+                "quiet_final_sample_lead_seconds": 60,
                 "sample_interval_seconds": 60.0,
                 "rollup_seconds": 60,
                 "writer_uid": None,

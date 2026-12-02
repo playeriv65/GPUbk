@@ -82,6 +82,7 @@ from .service import (
     build_agent_context,
     public_reservation,
     recommend_booking,
+    resolve_booking_mode,
     scheduled_job_worker_warning,
     submit_booking,
     submit_cancellation,
@@ -211,9 +212,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         if head == "reclaim":
             return _reclaim_command(argv[1:], config)
         if _looks_like_auto_request(argv):
-            return _book_command(argv, MODE_SHARED, config, store)
+            return _book_command(argv, None, config, store)
         if head == "book":
-            return _book_command(argv[1:], MODE_SHARED, config, store, prog="bk book")
+            return _book_command(argv[1:], None, config, store, prog="bk book")
         if head in {"auto", "shared", "s"}:
             return _book_command(argv[1:], MODE_SHARED, config, store)
         if head in {"exclusive", "x"}:
@@ -467,10 +468,10 @@ def _dispatch_shell_command(args: List[str], config: Config, store: LedgerStore)
         _agent_command(args[1:], config, store)
         return True
     if _looks_like_auto_request(args):
-        _book_command(args, MODE_SHARED, config, store)
+        _book_command(args, None, config, store)
         return True
     if head == "book":
-        _book_command(args[1:], MODE_SHARED, config, store, prog="bk book")
+        _book_command(args[1:], None, config, store, prog="bk book")
         return True
     if head in {"auto", "shared", "s"}:
         _book_command(args[1:], MODE_SHARED, config, store)
@@ -555,12 +556,13 @@ examples:
         parser.add_argument("duration")
         parser.add_argument("memory", nargs="?", help="expected VRAM per GPU, e.g. 12g")
         parser.add_argument("-x", "--exclusive", action="store_true")
+        _add_quiet_argument(parser, config)
         parser.add_argument("-g", "--gpu", help="fixed comma-separated GPU indexes")
         parser.add_argument(
             "-e", "--exclude-gpu", "--exclude", dest="exclude_gpu",
             help="GPU indexes excluded from automatic placement",
         )
-        parser.add_argument("-s", "--share", type=int, default=1, help="shared slots per GPU")
+        parser.add_argument("-s", "--share", type=int, help="shared slots per GPU")
         args = parser.parse_args(argv[1:])
         if args.count < 1 or args.count > len(config.enabled_gpus):
             parser.error(f"count must be between 1 and {len(config.enabled_gpus)}")
@@ -579,17 +581,21 @@ examples:
             parser.error(f"GPU {','.join(map(str, invalid))} is not enabled")
         if set(preferred or []) & set(excluded):
             parser.error("a GPU cannot be both fixed and excluded")
-        mode = MODE_EXCLUSIVE if args.exclusive else MODE_SHARED
-        if mode == MODE_SHARED and not 1 <= args.share <= config.max_shared_users:
+        mode = MODE_EXCLUSIVE if args.exclusive else resolve_booking_mode(
+            config, None, args.share
+        )
+        share = 1 if args.share is None else args.share
+        if mode == MODE_SHARED and not 1 <= share <= config.max_shared_users:
             parser.error(f"share must be between 1 and {config.max_shared_users}")
         saved = save_preset(
             {
                 "name": args.name,
                 "mode": mode,
+                "quiet": args.quiet,
                 "count": args.count,
                 "duration_seconds": duration,
                 "expected_memory_mb": parse_memory_mb(args.memory) if args.memory else None,
-                "share_units": args.share if mode == MODE_SHARED else None,
+                "share_units": share if mode == MODE_SHARED else None,
                 "preferred_gpus": preferred,
                 "excluded_gpus": excluded,
             }
@@ -645,6 +651,8 @@ examples:
         booking_args.extend(["-e", ",".join(map(str, preset["excluded_gpus"]))])
     if preset["mode"] == MODE_SHARED:
         booking_args.extend(["-s", str(preset.get("share_units") or 1)])
+    if preset.get("quiet"):
+        booking_args.append("--quiet")
     booking_args.extend(argv[1:])
     return _book_command(
         booking_args,
@@ -662,6 +670,8 @@ def _preset_suggestion_text(suggestion: dict) -> str:
     ]
     if suggestion.get("expected_memory_mb") is not None:
         command.append(f"{int(suggestion['expected_memory_mb'])}m")
+    if suggestion.get("quiet"):
+        command.append("--quiet")
     if suggestion.get("mode") == MODE_EXCLUSIVE:
         command.append("-x")
     elif int(suggestion.get("share_units") or 1) != 1:
@@ -718,7 +728,7 @@ def _add_model_argument(parser: argparse.ArgumentParser) -> None:
 
 def _book_command(
     argv: List[str],
-    mode: str,
+    mode: Optional[str],
     config: Config,
     store: LedgerStore,
     *,
@@ -763,12 +773,14 @@ def _book_command(
     parser.add_argument("--op-id", help="idempotency key for agents and retry-safe scripts")
     parser.add_argument("--json", action="store_true", help="emit a stable machine-readable result")
     parser.add_argument("-v", "--verbose", action="store_true", help="show placement scores and load history")
-    parser.add_argument("-q", "--quiet", action="store_true", help="print only the booking result line")
+    parser.add_argument("-q", "--brief", action="store_true", help="print only the booking result line")
+    _add_quiet_argument(parser, config)
     parser.add_argument(
         "--cpus", type=int, help="declared host CPU cores for this reservation"
     )
     parser.add_argument("--ram", help="declared host RAM, e.g. 32g")
     args = parser.parse_args(booking_argv)
+    mode = resolve_booking_mode(config, mode, args.share)
 
     preferred = _parse_gpu_list(args.gpu) if args.gpu else None
     excluded = (
@@ -808,6 +820,7 @@ def _book_command(
         working_directory=os.getcwd() if command_argv is not None else None,
         expected_memory_mb=expected_memory_mb,
         share_units=share_units,
+        quiet=args.quiet,
     )
     result = submission.result
     advice = submission.advice
@@ -834,10 +847,11 @@ def _book_command(
     print(
         f"{style(status + ':', status_role, enabled=colors)} "
         f"{style(_short_id(reservation), 'id', enabled=colors)} mode={reservation['mode']} "
+        f"{'quiet ' if reservation.get('quiet') else ''}"
         f"{_reservation_share_label(reservation, config)}"
         f"gpu={gpus} {format_local_range(reservation['start_at'], reservation['end_at'])}"
     )
-    if not args.quiet:
+    if not args.brief:
         if allocator.source == "idempotent-replay":
             print("note: committed operation replayed; live GPU state and allocator were not rerun")
         else:
@@ -849,22 +863,22 @@ def _book_command(
                 expected_memory_mb,
                 verbose=args.verbose,
             )
-    if not args.quiet:
+    if not args.brief:
         if allocator.source == "external":
             print(f"allocator: external{f' ({allocator.reason})' if allocator.reason else ''}")
         elif allocator.warning:
             print(f"warning: {allocator.warning}", file=sys.stderr)
     if isinstance(reservation.get("job"), dict):
-        if not args.quiet:
+        if not args.brief:
             print(
                 f"job: {reservation['job'].get('status')} "
                 f"command={reservation['job'].get('summary', 'private command')}"
             )
         if worker_notice:
-            _print_scheduled_job_worker(submission, quiet=args.quiet)
+            _print_scheduled_job_worker(submission, quiet=args.brief)
     if store.last_warning:
         print(f"warning: {store.last_warning}", file=sys.stderr)
-    if not args.quiet:
+    if not args.brief:
         _maybe_print_first_use_tip(
             "Next: 'bk st' shows live state. Run 'bk tutorial' for the full tour."
         )
@@ -1208,11 +1222,12 @@ def _worker_alias_args(argv: List[str]) -> List[str]:
 
 def _run_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     run_args, command_argv = _split_job_command(argv)
-    booking_mode = MODE_SHARED
+    booking_mode: Optional[str] = None
     if run_args and run_args[0] in {"x", "exclusive"}:
         booking_mode = MODE_EXCLUSIVE
         run_args = run_args[1:]
     elif run_args and run_args[0] in {"s", "shared"}:
+        booking_mode = MODE_SHARED
         run_args = run_args[1:]
 
     if _looks_like_auto_request(run_args):
@@ -1412,9 +1427,9 @@ def _gpu_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         count=1,
         duration_seconds=max(30 * 60, config.slot_seconds),
         start_at=now,
-        mode=MODE_SHARED,
+        mode=config.default_mode,
         allow_queue=True,
-        share_units=1,
+        share_units=1 if config.default_mode == MODE_SHARED else None,
     )
     recommendation = response["recommendation"]
     _print_exclusive_blocks(exclusive_blocks, now, colors=colors)
@@ -1451,9 +1466,9 @@ def _print_gpu_set_recommendation(
         count=count,
         duration_seconds=max(30 * 60, config.slot_seconds),
         start_at=now,
-        mode=MODE_SHARED,
+        mode=config.default_mode,
         allow_queue=True,
-        share_units=1,
+        share_units=1 if config.default_mode == MODE_SHARED else None,
     )
     recommendation = response["recommendation"]
     _print_exclusive_blocks(exclusive_blocks, now, colors=colors)
@@ -1585,9 +1600,9 @@ def _print_next_run_advice(
         count=1,
         duration_seconds=max(30 * 60, config.slot_seconds),
         start_at=now,
-        mode=MODE_SHARED,
+        mode=config.default_mode,
         allow_queue=True,
-        share_units=1,
+        share_units=1 if config.default_mode == MODE_SHARED else None,
     )["recommendation"]
     gpu_text = ",".join(map(str, recommendation["gpus"]))
     start = format_local(str(recommendation["start_at"]))
@@ -1737,7 +1752,12 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     recommend_parser = subparsers.add_parser("recommend", aliases=["rec"], help="compute a read-only legal placement")
     recommend_parser.add_argument("count", type=int)
     recommend_parser.add_argument("duration")
-    recommend_parser.add_argument("--mode", default="s", choices=["s", "shared", "x", "exclusive"])
+    recommend_parser.add_argument(
+        "--mode",
+        choices=["s", "shared", "x", "exclusive"],
+        help="booking mode; default is the server default_mode (shared if --share is given)",
+    )
+    _add_quiet_argument(recommend_parser, config)
     recommend_parser.add_argument(
         "--start",
         help="exact ISO start, e.g. 2030-01-01T20:00:00+08:00; omitted means earliest slot",
@@ -1775,6 +1795,12 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     _add_model_argument(edit_parser)
     edit_parser.add_argument("--count", type=int, help="new GPU count with automatic selection")
     edit_parser.add_argument("--mode", choices=["s", "shared", "x", "exclusive"])
+    edit_parser.add_argument(
+        "--quiet",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="turn the quiet sampling window on or off; only before the reservation starts",
+    )
     edit_parser.add_argument("--mem", help="new expected memory per GPU; use - to clear")
     edit_parser.add_argument("--cpus", type=int)
     edit_parser.add_argument("--ram", help="new declared host RAM, before start only")
@@ -1800,7 +1826,14 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
             compact = args.compact
             exit_code = 0
         elif args.action in {"recommend", "rec"}:
-            mode = MODE_EXCLUSIVE if args.mode in {"x", "exclusive"} else MODE_SHARED
+            explicit_mode = (
+                None
+                if args.mode is None
+                else MODE_EXCLUSIVE
+                if args.mode in {"x", "exclusive"}
+                else MODE_SHARED
+            )
+            mode = resolve_booking_mode(config, explicit_mode, args.share)
             payload = recommend_booking(
                 config,
                 store,
@@ -1821,6 +1854,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 expected_memory_mb=parse_memory_mb(args.mem) if args.mem else None,
                 share_units=_share_units_from_args(args, config, mode),
                 allow_queue=args.start is None,
+                quiet=args.quiet,
             )
             compact = args.compact
             exit_code = 0 if payload["available"] else 3
@@ -1840,6 +1874,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                     args.share,
                     args.cpus,
                     args.ram,
+                    args.quiet is not None,
                 ]
             ):
                 raise BookingError("edit requires at least one changed field")
@@ -1879,6 +1914,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 update_share_units=args.share is not None,
                 allow_queue=args.queue,
                 operation_id=args.op_id,
+                quiet=args.quiet,
             )
             result = submission.result
             status = "exists" if not result.created else ("queued" if result.queued else "updated")
@@ -2644,7 +2680,7 @@ def _guided_booking_fields(
     defaults: Optional[dict] = None,
 ) -> Optional[dict]:
     enabled_count = len(config.enabled_gpus)
-    default_mode = str((defaults or {}).get("mode", MODE_SHARED))
+    default_mode = str((defaults or {}).get("mode", config.default_mode))
     default_count = int((defaults or {}).get("count", 1))
     if not 1 <= default_count <= enabled_count:
         default_count = 1
@@ -3311,6 +3347,12 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     _add_model_argument(parser)
     parser.add_argument("-c", "--count", type=int)
     parser.add_argument("--mode", choices=["s", MODE_SHARED, "x", MODE_EXCLUSIVE])
+    parser.add_argument(
+        "--quiet",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="turn the quiet sampling window on or off; only before the reservation starts",
+    )
     parser.add_argument("-m", "--mem", help="expected memory per GPU; use - to clear")
     _add_share_arguments(parser, config)
     parser.add_argument("-q", "--queue", action="store_true", help="allow moving to the next available slot")
@@ -3332,6 +3374,7 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
             args.mem,
             args.share,
             args.queue,
+            args.quiet is not None,
         ]
     ):
         return _edit_interactive(config, store, reservation_id, actor)
@@ -3367,6 +3410,7 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         update_expected_memory=args.mem is not None,
         share_units=share_units,
         update_share_units=args.share is not None,
+        quiet=args.quiet,
     )
     result = submission.result
     _print_edit_result(config, result.reservation, result)
@@ -3558,6 +3602,7 @@ def _print_edit_result(config: Config, reservation: dict, result) -> None:
     status = "queued" if result.queued else "updated"
     print(
         f"{status}: {_short_id(reservation)} mode={reservation['mode']} "
+        f"{'quiet ' if reservation.get('quiet') else ''}"
         f"{_reservation_share_label(reservation, config)}"
         f"gpu={','.join(map(str, reservation.get('gpus', [])))} "
         f"{format_local_range(reservation['start_at'], reservation['end_at'])}"
@@ -4395,6 +4440,18 @@ def _parse_gpu_list(value: str, *, label: str = "--gpu") -> List[int]:
     if len(set(gpus)) != len(gpus):
         raise ValueError(f"{label} must not contain repeated GPU indexes")
     return gpus
+
+
+def _add_quiet_argument(parser: argparse.ArgumentParser, config: Config) -> None:
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help=(
+            "do not sample this reservation's GPUs for the whole booking, except "
+            f"at its start, every {config.quiet_sample_interval_seconds} s and in "
+            f"the last {config.quiet_final_sample_lead_seconds} s (timing runs)"
+        ),
+    )
 
 
 def _add_share_arguments(parser: argparse.ArgumentParser, config: Config) -> None:

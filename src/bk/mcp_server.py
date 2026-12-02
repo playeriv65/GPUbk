@@ -67,7 +67,7 @@ class BkMcpBackend:
         self,
         count: int,
         duration: str,
-        mode: str = "shared",
+        mode: Optional[str] = None,
         start: Optional[str] = None,
         gpus: Optional[List[int]] = None,
         exclude_gpus: Optional[List[int]] = None,
@@ -76,8 +76,9 @@ class BkMcpBackend:
         share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
+        quiet: bool = False,
     ) -> dict:
-        normalized_mode = _normalize_mode(mode)
+        normalized_mode = _normalize_mode(mode) if mode is not None else None
         return recommend_booking(
             self.config,
             self.store,
@@ -96,6 +97,7 @@ class BkMcpBackend:
             else None,
             share_units=_mcp_share_units(self.config, normalized_mode, share),
             allow_queue=start is None,
+            quiet=quiet,
         )
 
     def book(
@@ -103,7 +105,7 @@ class BkMcpBackend:
         count: int,
         duration: str,
         operation_id: str,
-        mode: str = "shared",
+        mode: Optional[str] = None,
         start: Optional[str] = None,
         gpus: Optional[List[int]] = None,
         exclude_gpus: Optional[List[int]] = None,
@@ -114,10 +116,11 @@ class BkMcpBackend:
         share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
+        quiet: bool = False,
     ) -> dict:
         if not operation_id:
             raise BookingError("operation_id is required for retry-safe MCP writes")
-        normalized_mode = _normalize_mode(mode)
+        normalized_mode = _normalize_mode(mode) if mode is not None else None
         submission = submit_booking(
             self.config,
             self.store,
@@ -139,6 +142,7 @@ class BkMcpBackend:
             operation_id=operation_id,
             command_argv=command,
             working_directory=working_directory,
+            quiet=quiet,
         )
         result = submission.result
         status = "exists" if not result.created else ("queued" if result.queued else "created")
@@ -212,6 +216,7 @@ class BkMcpBackend:
         share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
+        quiet: Optional[bool] = None,
     ) -> dict:
         if not operation_id:
             raise BookingError("operation_id is required for retry-safe MCP writes")
@@ -229,6 +234,7 @@ class BkMcpBackend:
                 share,
                 host_cpus,
                 host_memory_mb,
+                quiet,
             )
         ):
             raise BookingError("edit requires at least one changed field")
@@ -261,6 +267,7 @@ class BkMcpBackend:
             update_share_units=share is not None,
             allow_queue=allow_queue,
             operation_id=operation_id,
+            quiet=quiet,
         )
         result = submission.result
         status = "exists" if not result.created else ("queued" if result.queued else "updated")
@@ -423,7 +430,7 @@ def create_mcp_server(
     def recommend_gpu_booking(
         count: int,
         duration: str,
-        mode: str = "shared",
+        mode: Optional[str] = None,
         start: Optional[str] = None,
         gpus: Optional[List[int]] = None,
         exclude_gpus: Optional[List[int]] = None,
@@ -432,6 +439,7 @@ def create_mcp_server(
         share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
+        quiet: bool = False,
     ) -> dict[str, object]:
         """Read-only recommendation. Omit start to allow earliest-slot queueing; explicit start is exact."""
         return api.recommend(
@@ -446,6 +454,7 @@ def create_mcp_server(
             model=model,
             expected_memory=expected_memory,
             share=share,
+            quiet=quiet,
         )
 
     @mcp.tool(annotations=idempotent_write, structured_output=True)
@@ -453,7 +462,7 @@ def create_mcp_server(
         count: int,
         duration: str,
         operation_id: str,
-        mode: str = "shared",
+        mode: Optional[str] = None,
         start: Optional[str] = None,
         gpus: Optional[List[int]] = None,
         exclude_gpus: Optional[List[int]] = None,
@@ -464,8 +473,11 @@ def create_mcp_server(
         share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
+        quiet: bool = False,
     ) -> dict[str, object]:
-        """Create an idempotent booking as this MCP process UID; optionally attach an argv command."""
+        """Create an idempotent booking as this MCP process UID; optionally attach an argv command.
+
+        quiet=true stops sampling the reserved GPUs for the whole booking except sparse checks."""
         return api.book(
             host_cpus=host_cpus,
             host_memory_mb=host_memory_mb,
@@ -481,6 +493,7 @@ def create_mcp_server(
             command=command,
             working_directory=working_directory,
             share=share,
+            quiet=quiet,
         )
 
     @mcp.tool(annotations=read_only, structured_output=True)
@@ -514,6 +527,7 @@ def create_mcp_server(
         share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
+        quiet: Optional[bool] = None,
     ) -> dict[str, object]:
         """Idempotently edit this UID's future booking; queue never repairs past starts."""
         return api.edit(
@@ -531,6 +545,7 @@ def create_mcp_server(
             expected_memory=expected_memory,
             allow_queue=allow_queue,
             share=share,
+            quiet=quiet,
         )
 
     @mcp.tool(annotations=destructive_write, structured_output=True)

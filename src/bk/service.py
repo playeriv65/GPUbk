@@ -66,6 +66,22 @@ from .worker_guidance import WORKER_FOREGROUND_COMMAND, WorkerGuidance
 AGENT_SCHEMA_VERSION = "bk.agent.v1"
 
 
+def resolve_booking_mode(
+    config: Config, mode: Optional[str], share_units: Optional[int] = None
+) -> str:
+    """Return the effective booking mode.
+
+    An explicit mode wins; asking for shared slots opts into sharing; otherwise
+    the server's ``default_mode`` applies.
+    """
+    if mode is not None:
+        return mode
+    if share_units is not None:
+        return MODE_SHARED
+    return config.default_mode
+
+
+
 @dataclass(frozen=True)
 class BookingSubmission:
     result: BookingResult
@@ -89,7 +105,7 @@ def submit_booking(
     count: int,
     duration_seconds: int,
     start_at: datetime,
-    mode: str = MODE_SHARED,
+    mode: Optional[str] = None,
     preferred_gpus: Optional[Sequence[int]] = None,
     excluded_gpus: Optional[Sequence[int]] = None,
     model: Optional[str] = None,
@@ -102,7 +118,9 @@ def submit_booking(
     advice: Optional[GpuAdvice] = None,
     host_cpus: Optional[int] = None,
     host_memory_mb: Optional[int] = None,
+    quiet: bool = False,
 ) -> BookingSubmission:
+    mode = resolve_booking_mode(config, mode, share_units)
     generated_at = utc_now()
     excluded_gpus = apply_model_filter(
         config,
@@ -172,6 +190,7 @@ def submit_booking(
             ),
             expected_memory_mb=expected_memory_mb,
             share_units=effective_share_units if mode == MODE_SHARED else None,
+            quiet=quiet,
         ),
     )
     if replay is not None:
@@ -246,6 +265,7 @@ def submit_booking(
                 expected_memory_mb=expected_memory_mb,
                 gpu_memory_capacity_mb=gpu_advice.memory_capacities_mb,
                 share_units=effective_share_units if mode == MODE_SHARED else None,
+                quiet=quiet,
             ),
         )
     except BaseException:
@@ -293,6 +313,7 @@ def submit_edit(
     advice: Optional[GpuAdvice] = None,
     host_cpus: Optional[int] = None,
     host_memory_mb: Optional[int] = None,
+    quiet: Optional[bool] = None,
 ) -> BookingSubmission:
     generated_at = utc_now()
     ledger = store.load()
@@ -389,6 +410,7 @@ def submit_edit(
         update_expected_memory=request_updates_memory,
         share_units=share_units,
         update_share_units=update_share_units,
+        quiet=quiet,
     )
     replay = find_applied_edit(ledger, config, replay_request)
     if replay is not None:
@@ -448,6 +470,7 @@ def submit_edit(
             gpu_memory_capacity_mb=gpu_advice.memory_capacities_mb,
             share_units=share_units,
             update_share_units=update_share_units,
+            quiet=quiet,
         ),
     )
     return BookingSubmission(
@@ -628,7 +651,7 @@ def build_agent_context(
             "gpu_priority": {
                 str(gpu): priority for gpu, priority in config.gpu_priority
             },
-            "default_mode": MODE_SHARED,
+            "default_mode": config.default_mode,
             "modes": [MODE_SHARED, MODE_EXCLUSIVE],
             "granularity_minutes": config.slot_minutes,
             "max_shared_reservations_per_gpu": config.max_shared_users,
@@ -674,6 +697,8 @@ def build_agent_context(
                 "event_days": config.usage_event_retention_days,
             },
             "monitoring": {
+                "quiet_sample_interval_seconds": config.quiet_sample_interval_seconds,
+                "quiet_final_sample_lead_seconds": config.quiet_final_sample_lead_seconds,
                 "sample_interval_seconds": config.monitor_interval_seconds,
                 "rollup_seconds": config.monitor_rollup_seconds,
                 "writer_uid": config.monitor_uid,
@@ -697,7 +722,7 @@ def recommend_booking(
     count: int,
     duration_seconds: int,
     start_at: datetime,
-    mode: str = MODE_SHARED,
+    mode: Optional[str] = None,
     preferred_gpus: Optional[Sequence[int]] = None,
     excluded_gpus: Optional[Sequence[int]] = None,
     model: Optional[str] = None,
@@ -707,7 +732,9 @@ def recommend_booking(
     advice: Optional[GpuAdvice] = None,
     host_cpus: Optional[int] = None,
     host_memory_mb: Optional[int] = None,
+    quiet: bool = False,
 ) -> dict:
+    mode = resolve_booking_mode(config, mode, share_units)
     budget = normalize_host_budget(config, host_cpus, host_memory_mb)
     requested_exclusions = excluded_gpus
     selection = apply_model_filter(
@@ -814,6 +841,7 @@ def recommend_booking(
             "duration_seconds": duration_seconds,
             "start_at": to_iso(effective_start),
             "mode": mode,
+            "quiet": quiet,
             "preferred_gpus": list(preferred_gpus)
             if preferred_gpus is not None
             else None,
@@ -1144,6 +1172,7 @@ def _public_reservation(
         "mine": mine,
         "gpus": list(reservation.get("gpus", [])),
         "mode": reservation.get("mode"),
+        "quiet": bool(reservation.get("quiet")),
         "start_at": reservation.get("start_at"),
         "end_at": reservation.get("end_at"),
         "status": reservation.get("status"),

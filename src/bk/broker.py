@@ -1132,6 +1132,8 @@ def _booking_request_payload(request: BookingRequest) -> dict:
         value = getattr(request, key)
         if value is not None:
             payload[key] = value
+    if request.quiet:
+        payload["quiet"] = True
     return payload
 
 
@@ -1152,7 +1154,7 @@ def _edit_request_payload(request: EditRequest) -> dict:
     }
     if request.excluded_gpus is not None:
         payload["excluded_gpus"] = request.excluded_gpus
-    for key in ("host_cpus", "host_memory_mb"):
+    for key in ("host_cpus", "host_memory_mb", "quiet"):
         value = getattr(request, key)
         if value is not None:
             payload[key] = value
@@ -1177,6 +1179,7 @@ def _decode_booking_request(payload: dict, actor: Actor) -> BookingRequest:
         "job_digest_aliases",
         "expected_memory_mb",
         "share_units",
+        "quiet",
     }
     _require_keys(
         payload,
@@ -1212,6 +1215,7 @@ def _decode_booking_request(payload: dict, actor: Actor) -> BookingRequest:
             "expected_memory_mb",
         ),
         share_units=_optional_integer(payload.get("share_units"), "share_units"),
+        quiet=_boolean(payload.get("quiet", False), "quiet"),
     )
 
 
@@ -1232,6 +1236,7 @@ def _decode_edit_request(payload: dict, actor: Actor) -> EditRequest:
         "update_expected_memory",
         "share_units",
         "update_share_units",
+        "quiet",
     }
     _require_keys(payload, allowed, required={"reservation_id"}, label="edit payload")
     start_at = payload.get("start_at")
@@ -1269,6 +1274,9 @@ def _decode_edit_request(payload: dict, actor: Actor) -> EditRequest:
         update_share_units=_boolean(
             payload.get("update_share_units", False),
             "update_share_units",
+        ),
+        quiet=(
+            _boolean(payload["quiet"], "quiet") if "quiet" in payload else None
         ),
     )
 

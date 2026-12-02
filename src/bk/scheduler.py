@@ -133,8 +133,10 @@ def add_booking(
                     share_units,
                     job_digest_aliases,
                 )
-                if duplicate is not None and all(
-                    duplicate.get(k) == v for k, v in budget.items()
+                if (
+                    duplicate is not None
+                    and bool(duplicate.get("quiet")) == request.quiet
+                    and all(duplicate.get(k) == v for k, v in budget.items())
                 ):
                     return ledger, BookingResult(duplicate, False, "duplicate request ignored"), [], changed
         else:
@@ -151,8 +153,10 @@ def add_booking(
                     share_units,
                     job_digest_aliases,
                 )
-                if duplicate is not None and all(
-                    duplicate.get(k) == v for k, v in budget.items()
+                if (
+                    duplicate is not None
+                    and bool(duplicate.get("quiet")) == request.quiet
+                    and all(duplicate.get(k) == v for k, v in budget.items())
                 ):
                     return ledger, BookingResult(duplicate, False, "duplicate request ignored"), [], changed
 
@@ -214,6 +218,8 @@ def add_booking(
             reservation["expected_memory_mb"] = expected_memory_mb
         if request.mode == MODE_SHARED:
             reservation["share_units"] = share_units
+        if request.quiet:
+            reservation["quiet"] = True
         if op_id is not None:
             reservation["operation_signature"] = operation_signature
         if job_metadata is not None:
@@ -686,6 +692,10 @@ def edit_booking(
             reservation["share_units"] = share_units
         else:
             reservation.pop("share_units", None)
+        if request.quiet is True:
+            reservation["quiet"] = True
+        elif request.quiet is False:
+            reservation.pop("quiet", None)
         reservation.update(budget)
         history_op_id = _append_edit_history(
             reservation,
@@ -733,11 +743,12 @@ def _edit_started_reservation(
         or request.allow_queue
         or request.host_cpus is not None
         or request.host_memory_mb is not None
+        or request.quiet is not None
     )
     if immutable_changes:
         raise BookingError(
             "a started reservation may only change its end time; "
-            "elapsed time, GPUs, mode, share, and memory are immutable"
+            "elapsed time, GPUs, mode, share, memory, and quiet are immutable"
         )
     if request.duration_seconds is None:
         raise BookingError("a started reservation edit must provide a new total duration")
@@ -2140,6 +2151,7 @@ def _create_operation_signature(
                 for key, value in (
                     ("host_cpus", request.host_cpus),
                     ("host_memory_mb", request.host_memory_mb),
+                    ("quiet", True if request.quiet else None),
                 )
                 if value is not None
             },
@@ -2170,6 +2182,7 @@ def _edit_operation_signature(request: EditRequest) -> str:
                 for key, value in (
                     ("host_cpus", request.host_cpus),
                     ("host_memory_mb", request.host_memory_mb),
+                    ("quiet", request.quiet),
                 )
                 if value is not None
             },
