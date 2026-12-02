@@ -94,8 +94,8 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.job_log_max_mb, 64)
             self.assertEqual(config.job_log_total_max_mb, 4096)
             self.assertEqual(config.worker_recovery_grace_seconds, 5.0)
-            self.assertEqual(config.monitor_interval_seconds, 60.0)
-            self.assertEqual(config.monitor_rollup_seconds, 60)
+            self.assertEqual(config.monitor_interval_seconds, 600.0)
+            self.assertEqual(config.monitor_rollup_seconds, 600)
             self.assertEqual(config.tui_refresh_seconds, 1.0)
             self.assertIsNone(config.monitor_uid)
             self.assertIsNone(config.storage_gid)
@@ -858,31 +858,38 @@ class ConfigTests(unittest.TestCase):
                 ):
                     load_config()
 
-    def test_removed_pause_on_exclusive_key_fails_with_instruction(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "config.json"
-            path.write_text(
-                json.dumps({"monitor_pause_on_exclusive": True}), encoding="utf-8"
-            )
-            path.chmod(0o600)
+    def test_removed_keys_fail_with_instruction(self):
+        for key, value in (
+            ("monitor_pause_on_exclusive", True),
+            ("quiet_sample_interval_seconds", 1800),
+            ("quiet_final_sample_lead_seconds", 60),
+        ):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "config.json"
+                path.write_text(json.dumps({key: value}), encoding="utf-8")
+                path.chmod(0o600)
+                with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
+                    with self.assertRaisesRegex(
+                        ValueError, f"{key} was removed; delete it"
+                    ):
+                        load_config()
 
-            with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
-                with self.assertRaisesRegex(
-                    ValueError, "monitor_pause_on_exclusive was removed.*--quiet"
-                ):
-                    load_config()
-
-    def test_quiet_and_default_mode_options_have_defaults_and_validation(self):
+    def test_monitor_cadence_defaults_to_ten_minutes(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Config(Path(tmp))
-            self.assertEqual(config.monitor_interval_seconds, 60.0)
-            self.assertEqual(config.quiet_sample_interval_seconds, 1800)
-            self.assertEqual(config.quiet_final_sample_lead_seconds, 60)
+            self.assertEqual(config.monitor_interval_seconds, 600.0)
+            self.assertEqual(config.monitor_rollup_seconds, 600)
+            with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
+                loaded = load_config()
+            self.assertEqual(loaded.monitor_interval_seconds, 600.0)
+            self.assertEqual(loaded.monitor_rollup_seconds, 600)
+
+    def test_default_mode_has_default_and_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Config(Path(tmp))
             self.assertEqual(config.default_mode, "shared")
             with self.assertRaises(ValueError):
                 Config(Path(tmp), default_mode="auto")
-            with self.assertRaises(ValueError):
-                Config(Path(tmp), quiet_sample_interval_seconds=0)
             path = Path(tmp) / "config.json"
             path.write_text(
                 json.dumps({"default_mode": "exclusive"}), encoding="utf-8"

@@ -53,9 +53,8 @@ MAX_WORKER_RECOVERY_GRACE_SECONDS = 24 * 60 * 60
 MAX_ALLOCATOR_TIMEOUT_SECONDS = 5 * 60
 MAX_ALLOCATOR_WEIGHT = 1_000_000
 MAX_GPU_PRIORITY = 1_000_000
-DEFAULT_MONITOR_INTERVAL_SECONDS = 60.0
-DEFAULT_QUIET_SAMPLE_INTERVAL_SECONDS = 1800
-DEFAULT_QUIET_FINAL_SAMPLE_LEAD_SECONDS = 60
+DEFAULT_MONITOR_INTERVAL_SECONDS = 600.0
+DEFAULT_MONITOR_ROLLUP_SECONDS = 600
 MIN_MONITOR_INTERVAL_SECONDS = 0.2
 MAX_MONITOR_INTERVAL_SECONDS = 60 * 60
 MAX_MONITOR_ROLLUP_SECONDS = 24 * 60 * 60
@@ -102,6 +101,21 @@ CONFIG_ENV_MAP = {
     "gpu_priority": "BK_GPU_PRIORITY",
     "container_attribution_groups": "BK_CONTAINER_ATTRIBUTION_GROUPS",
 }
+REMOVED_CONFIG_KEYS = {
+    "monitor_pause_on_exclusive": (
+        "NVML sampling does not affect GPU timing, so exclusive bookings no "
+        "longer pause it"
+    ),
+    "quiet_sample_interval_seconds": (
+        "reservations have no quiet sampling mode; GPUs are sampled every "
+        "monitor_interval_seconds"
+    ),
+    "quiet_final_sample_lead_seconds": (
+        "reservations have no quiet sampling mode; GPUs are sampled every "
+        "monitor_interval_seconds"
+    ),
+}
+
 CONFIG_FILE_KEYS = frozenset(
     {
         "config_version",
@@ -123,8 +137,6 @@ CONFIG_FILE_KEYS = frozenset(
         "default_host_cpus",
         "default_host_memory_mb",
         "no_show_grace_seconds",
-        "quiet_sample_interval_seconds",
-        "quiet_final_sample_lead_seconds",
         "default_mode",
     }
 )
@@ -168,7 +180,7 @@ class Config:
     slot_minutes: int = DEFAULT_SLOT_MINUTES
     config_file: Optional[Path] = None
     monitor_interval_seconds: float = DEFAULT_MONITOR_INTERVAL_SECONDS
-    monitor_rollup_seconds: int = 60
+    monitor_rollup_seconds: int = DEFAULT_MONITOR_ROLLUP_SECONDS
     tui_refresh_seconds: float = 1.0
     monitor_uid: Optional[int] = None
     config_owner_uid: Optional[int] = None
@@ -188,8 +200,6 @@ class Config:
     default_host_cpus: int = 1
     default_host_memory_mb: int = 1024
     no_show_grace_seconds: int = 0
-    quiet_sample_interval_seconds: int = DEFAULT_QUIET_SAMPLE_INTERVAL_SECONDS
-    quiet_final_sample_lead_seconds: int = DEFAULT_QUIET_FINAL_SAMPLE_LEAD_SECONDS
     default_mode: str = MODE_SHARED
 
     def __post_init__(self) -> None:
@@ -207,10 +217,6 @@ class Config:
                 raise ValueError(f"{name} must be a positive integer")
         if not isinstance(self.rootless, bool):
             raise ValueError("rootless must be a boolean")
-        for name in ("quiet_sample_interval_seconds", "quiet_final_sample_lead_seconds"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ValueError(f"{name} must be a positive integer")
         if self.default_mode not in (MODE_SHARED, MODE_EXCLUSIVE):
             raise ValueError("default_mode must be 'shared' or 'exclusive'")
         for capacity_name, default_name in (
@@ -709,12 +715,9 @@ def _validate_config_document(raw: Dict[str, Any], path: Path) -> None:
         raise ValueError(
             f"{path}: unsupported config_version {version}; this GPUBK supports {CONFIG_VERSION}"
         )
-    if "monitor_pause_on_exclusive" in raw:
-        raise ValueError(
-            f"{path}: monitor_pause_on_exclusive was removed; delete it from the "
-            "configuration. Exclusive bookings no longer pause sampling; use "
-            "'--quiet' on a reservation to protect a timing window"
-        )
+    for key, advice in REMOVED_CONFIG_KEYS.items():
+        if key in raw:
+            raise ValueError(f"{path}: {key} was removed; delete it from the configuration. {advice}")
     unknown = sorted(set(raw) - CONFIG_FILE_KEYS)
     if not unknown:
         return
@@ -1047,7 +1050,7 @@ def load_config(
         monitor_rollup_seconds=_int_value(
             raw,
             "monitor_rollup_seconds",
-            60,
+            DEFAULT_MONITOR_ROLLUP_SECONDS,
             maximum=MAX_MONITOR_ROLLUP_SECONDS,
         ),
         tui_refresh_seconds=_float_value(
@@ -1067,18 +1070,6 @@ def load_config(
         default_host_cpus=_int_value(raw, "default_host_cpus", 1),
         default_host_memory_mb=_int_value(raw, "default_host_memory_mb", 1024),
         no_show_grace_seconds=_nonnegative_int_value(raw, "no_show_grace_seconds", 0),
-        quiet_sample_interval_seconds=_int_value(
-            raw,
-            "quiet_sample_interval_seconds",
-            DEFAULT_QUIET_SAMPLE_INTERVAL_SECONDS,
-            maximum=MAX_RETENTION_DAYS * 86400,
-        ),
-        quiet_final_sample_lead_seconds=_int_value(
-            raw,
-            "quiet_final_sample_lead_seconds",
-            DEFAULT_QUIET_FINAL_SAMPLE_LEAD_SECONDS,
-            maximum=86400,
-        ),
         default_mode=_mode_name_value(raw, "default_mode", MODE_SHARED),
         file_mode=_mode_value(
             raw, "file_mode", DEFAULT_PRIVATE_FILE_MODE, directory=False

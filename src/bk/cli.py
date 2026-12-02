@@ -20,8 +20,7 @@ from .admin_info import administrator_display_lines, administrator_info
 from .advisor import GpuAdvice, build_gpu_advice
 from .config import CONFIG_ENV_MAP, CONFIG_VERSION, Config, load_config
 from .fileio import open_existing_regular
-from .device_identity import cached_device_names, quiet_last_samples
-from .quiet import active_quiet_gpus
+from .device_identity import cached_device_names
 from .gpu import (
     UNKNOWN_DEVICE_NAME,
     cuda_visible_device_tokens,
@@ -89,6 +88,7 @@ from .service import (
     submit_cancellation,
     submit_edit,
 )
+from .collector_status import monitor_sample_summary
 from .storage import AUDIT_SCHEMA_VERSION, LedgerStore
 from .terminal import color_enabled, colorize_help, style, wrap_display_text
 from .timeparse import (
@@ -557,7 +557,6 @@ examples:
         parser.add_argument("duration")
         parser.add_argument("memory", nargs="?", help="expected VRAM per GPU, e.g. 12g")
         parser.add_argument("-x", "--exclusive", action="store_true")
-        _add_quiet_argument(parser, config)
         parser.add_argument("-g", "--gpu", help="fixed comma-separated GPU indexes")
         parser.add_argument(
             "-e", "--exclude-gpu", "--exclude", dest="exclude_gpu",
@@ -592,7 +591,6 @@ examples:
             {
                 "name": args.name,
                 "mode": mode,
-                "quiet": args.quiet,
                 "count": args.count,
                 "duration_seconds": duration,
                 "expected_memory_mb": parse_memory_mb(args.memory) if args.memory else None,
@@ -652,8 +650,6 @@ examples:
         booking_args.extend(["-e", ",".join(map(str, preset["excluded_gpus"]))])
     if preset["mode"] == MODE_SHARED:
         booking_args.extend(["-s", str(preset.get("share_units") or 1)])
-    if preset.get("quiet"):
-        booking_args.append("--quiet")
     booking_args.extend(argv[1:])
     return _book_command(
         booking_args,
@@ -671,8 +667,6 @@ def _preset_suggestion_text(suggestion: dict) -> str:
     ]
     if suggestion.get("expected_memory_mb") is not None:
         command.append(f"{int(suggestion['expected_memory_mb'])}m")
-    if suggestion.get("quiet"):
-        command.append("--quiet")
     if suggestion.get("mode") == MODE_EXCLUSIVE:
         command.append("-x")
     elif int(suggestion.get("share_units") or 1) != 1:
@@ -774,8 +768,7 @@ def _book_command(
     parser.add_argument("--op-id", help="idempotency key for agents and retry-safe scripts")
     parser.add_argument("--json", action="store_true", help="emit a stable machine-readable result")
     parser.add_argument("-v", "--verbose", action="store_true", help="show placement scores and load history")
-    parser.add_argument("-q", "--brief", action="store_true", help="print only the booking result line")
-    _add_quiet_argument(parser, config)
+    parser.add_argument("-q", "--quiet", action="store_true", help="print only the booking result line")
     parser.add_argument(
         "--cpus", type=int, help="declared host CPU cores for this reservation"
     )
@@ -821,7 +814,6 @@ def _book_command(
         working_directory=os.getcwd() if command_argv is not None else None,
         expected_memory_mb=expected_memory_mb,
         share_units=share_units,
-        quiet=args.quiet,
     )
     result = submission.result
     advice = submission.advice
@@ -848,11 +840,10 @@ def _book_command(
     print(
         f"{style(status + ':', status_role, enabled=colors)} "
         f"{style(_short_id(reservation), 'id', enabled=colors)} mode={reservation['mode']} "
-        f"{'quiet ' if reservation.get('quiet') else ''}"
         f"{_reservation_share_label(reservation, config)}"
         f"gpu={gpus} {format_local_range(reservation['start_at'], reservation['end_at'])}"
     )
-    if not args.brief:
+    if not args.quiet:
         if allocator.source == "idempotent-replay":
             print("note: committed operation replayed; live GPU state and allocator were not rerun")
         else:
@@ -864,22 +855,22 @@ def _book_command(
                 expected_memory_mb,
                 verbose=args.verbose,
             )
-    if not args.brief:
+    if not args.quiet:
         if allocator.source == "external":
             print(f"allocator: external{f' ({allocator.reason})' if allocator.reason else ''}")
         elif allocator.warning:
             print(f"warning: {allocator.warning}", file=sys.stderr)
     if isinstance(reservation.get("job"), dict):
-        if not args.brief:
+        if not args.quiet:
             print(
                 f"job: {reservation['job'].get('status')} "
                 f"command={reservation['job'].get('summary', 'private command')}"
             )
         if worker_notice:
-            _print_scheduled_job_worker(submission, quiet=args.brief)
+            _print_scheduled_job_worker(submission, quiet=args.quiet)
     if store.last_warning:
         print(f"warning: {store.last_warning}", file=sys.stderr)
-    if not args.brief:
+    if not args.quiet:
         _maybe_print_first_use_tip(
             "Next: 'bk st' shows live state. Run 'bk tutorial' for the full tour."
         )
@@ -1758,7 +1749,6 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         choices=["s", "shared", "x", "exclusive"],
         help="booking mode; default is the server default_mode (shared if --share is given)",
     )
-    _add_quiet_argument(recommend_parser, config)
     recommend_parser.add_argument(
         "--start",
         help="exact ISO start, e.g. 2030-01-01T20:00:00+08:00; omitted means earliest slot",
@@ -1796,12 +1786,6 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     _add_model_argument(edit_parser)
     edit_parser.add_argument("--count", type=int, help="new GPU count with automatic selection")
     edit_parser.add_argument("--mode", choices=["s", "shared", "x", "exclusive"])
-    edit_parser.add_argument(
-        "--quiet",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="turn the quiet sampling window on or off; only before the reservation starts",
-    )
     edit_parser.add_argument("--mem", help="new expected memory per GPU; use - to clear")
     edit_parser.add_argument("--cpus", type=int)
     edit_parser.add_argument("--ram", help="new declared host RAM, before start only")
@@ -1855,7 +1839,6 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 expected_memory_mb=parse_memory_mb(args.mem) if args.mem else None,
                 share_units=_share_units_from_args(args, config, mode),
                 allow_queue=args.start is None,
-                quiet=args.quiet,
             )
             compact = args.compact
             exit_code = 0 if payload["available"] else 3
@@ -1875,7 +1858,6 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                     args.share,
                     args.cpus,
                     args.ram,
-                    args.quiet is not None,
                 ]
             ):
                 raise BookingError("edit requires at least one changed field")
@@ -1915,7 +1897,6 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 update_share_units=args.share is not None,
                 allow_queue=args.queue,
                 operation_id=args.op_id,
-                quiet=args.quiet,
             )
             result = submission.result
             status = "exists" if not result.created else ("queued" if result.queued else "updated")
@@ -3348,12 +3329,6 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     _add_model_argument(parser)
     parser.add_argument("-c", "--count", type=int)
     parser.add_argument("--mode", choices=["s", MODE_SHARED, "x", MODE_EXCLUSIVE])
-    parser.add_argument(
-        "--quiet",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="turn the quiet sampling window on or off; only before the reservation starts",
-    )
     parser.add_argument("-m", "--mem", help="expected memory per GPU; use - to clear")
     _add_share_arguments(parser, config)
     parser.add_argument("-q", "--queue", action="store_true", help="allow moving to the next available slot")
@@ -3375,7 +3350,6 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
             args.mem,
             args.share,
             args.queue,
-            args.quiet is not None,
         ]
     ):
         return _edit_interactive(config, store, reservation_id, actor)
@@ -3411,7 +3385,6 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         update_expected_memory=args.mem is not None,
         share_units=share_units,
         update_share_units=args.share is not None,
-        quiet=args.quiet,
     )
     result = submission.result
     _print_edit_result(config, result.reservation, result)
@@ -3603,7 +3576,6 @@ def _print_edit_result(config: Config, reservation: dict, result) -> None:
     status = "queued" if result.queued else "updated"
     print(
         f"{status}: {_short_id(reservation)} mode={reservation['mode']} "
-        f"{'quiet ' if reservation.get('quiet') else ''}"
         f"{_reservation_share_label(reservation, config)}"
         f"gpu={','.join(map(str, reservation.get('gpus', [])))} "
         f"{format_local_range(reservation['start_at'], reservation['end_at'])}"
@@ -4443,18 +4415,6 @@ def _parse_gpu_list(value: str, *, label: str = "--gpu") -> List[int]:
     return gpus
 
 
-def _add_quiet_argument(parser: argparse.ArgumentParser, config: Config) -> None:
-    parser.add_argument(
-        "--quiet",
-        action="store_true",
-        help=(
-            "do not sample this reservation's GPUs for the whole booking, except "
-            f"at its start, every {config.quiet_sample_interval_seconds} s and in "
-            f"the last {config.quiet_final_sample_lead_seconds} s (timing runs)"
-        ),
-    )
-
-
 def _add_share_arguments(parser: argparse.ArgumentParser, config: Config) -> None:
     parser.add_argument(
         "-s",
@@ -5015,6 +4975,26 @@ def _status_command(
     return 0
 
 
+def _monitor_sample_line(config: Config, now: datetime) -> str:
+    """Time of the monitor's last sample; its usage and no-show data lag by up to one interval."""
+    collector = UsageAuditStore(
+        config.data_dir,
+        config.lock_timeout_seconds,
+        config.file_mode,
+        config.dir_mode,
+        config.storage_gid,
+    ).load_collector_status(now=now, expected_gpu_count=config.gpu_count)
+    summary = monitor_sample_summary(collector)
+    interval = f"every {config.monitor_interval_seconds:g}s"
+    if summary["last_sample_at"] is None:
+        return f"monitor: no sample recorded ({interval})"
+    minutes = float(summary["age_seconds"]) / 60
+    return (
+        f"monitor: last sample {format_local(summary['last_sample_at'])}, "
+        f"{minutes:.0f} min ago ({interval}; {summary['state']})"
+    )
+
+
 def _resolve_timeline_step(raw: str, window_seconds: int, slot_seconds: int = 5 * 60) -> int:
     if raw.lower() != "auto":
         step = parse_duration_seconds(raw)
@@ -5054,11 +5034,7 @@ def _print_status(
     now = utc_now()
     ledger = store.load()
     active = list_active(ledger, now)
-    quiet_gpus = active_quiet_gpus(ledger, now)
-    gpu_snapshots = (
-        snapshot(config, skip=quiet_gpus) if quiet_gpus else snapshot(config)
-    )
-    quiet_samples = quiet_last_samples(config, now) if quiet_gpus else {}
+    gpu_snapshots = snapshot(config)
     if timeline_gpus is not None:
         selected_gpu_ids = set(timeline_gpus)
         gpu_snapshots = [gpu for gpu in gpu_snapshots if gpu.index in selected_gpu_ids]
@@ -5085,6 +5061,11 @@ def _print_status(
         for line in wrap_display_text(message, terminal_width, subsequent_indent="  "):
             print(style(line, role, enabled=colors))
     print(style("GPU status", "heading", enabled=colors))
+    print(
+        style(
+            _monitor_sample_line(config, now), "muted", enabled=colors
+        )
+    )
     cached_names = cached_device_names(config)
     model_labels = short_model_labels(
         {
@@ -5147,20 +5128,6 @@ def _print_status(
             print(
                 f"{gpu.index:<4} {util:>5} {mem:>16} {len(workload_rows):>4} "
                 f"{state_column} {share:>4} {config.max_shared_users:>3} {x_free:<11}"
-            )
-        if gpu.quiet:
-            last = quiet_samples.get(gpu.index)
-            sampled = (
-                f"last sample {last.astimezone():%m-%d %H:%M}"
-                if last is not None
-                else "no sample yet"
-            )
-            print(
-                style(
-                    f"     quiet window: not sampled; {sampled}",
-                    "muted",
-                    enabled=colors,
-                )
             )
         if verbose:
             for item in rows:

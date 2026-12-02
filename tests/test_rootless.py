@@ -60,7 +60,7 @@ class RootlessDeploymentTests(unittest.TestCase):
         self.assertEqual(config.host_cpu_capacity, 8)
         self.assertEqual(config.host_memory_capacity_mb, 64000)
         self.assertEqual(config.no_show_grace_seconds, 3600)
-        self.assertEqual(config.monitor_interval_seconds, 60)
+        self.assertEqual(config.monitor_interval_seconds, 600)
         self.assertEqual(config.default_mode, "shared")
         self.assertNotIn(
             "monitor_pause_on_exclusive", json.loads(path.read_text(encoding="utf-8"))

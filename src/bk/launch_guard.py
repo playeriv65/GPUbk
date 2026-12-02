@@ -16,7 +16,6 @@ from .sharing import inferred_share_memory_mb, reservation_share_units
 from .timeparse import utc_now
 from .usage import (
     GPU_LIVE_BUSY,
-    GPU_LIVE_QUIET,
     GPU_LIVE_UNKNOWN,
     USAGE_AUTHORIZED,
     USAGE_SYSTEM,
@@ -55,7 +54,7 @@ def assess_job_launch(
         index = int(gpu_index)
         device = devices.get(index)
         state = live.get(index)
-        if device is None or state is None or device.source == "none" or state.status in (GPU_LIVE_UNKNOWN, GPU_LIVE_QUIET):
+        if device is None or state is None or device.source == "none" or state.status == GPU_LIVE_UNKNOWN:
             return LaunchGuardDecision(
                 False,
                 f"GPU {index} live telemetry is unavailable",

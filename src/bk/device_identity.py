@@ -19,12 +19,27 @@ from .config import Config
 from .fileio import open_existing_regular
 from .gpu import GpuSnapshot, device_model_name, snapshot
 from .models import BookingError
-from .timeparse import parse_iso, utc_now
+from .timeparse import utc_now
 
 MAX_COLLECTOR_BYTES = 1024 * 1024
 
 
-def _load_collector(config: Config, current: datetime) -> dict:
+def load_cached_devices(
+    config: Config, now: Optional[datetime] = None
+) -> Dict[int, GpuSnapshot]:
+    """Return per-index identity from the fresh collector snapshot.
+
+    Raises BookingError when the snapshot is missing, unsafe, stale or invalid.
+    Devices without a trusted UUID carry an empty ``device_uuid``; devices with an
+    unknown model carry the unknown placeholder name.
+    """
+    current = now or utc_now()
+    if os.environ.get("BK_GPU_SIM_FILE") and config.broker_socket is None:
+        return {
+            item.index: item
+            for item in snapshot(config)
+            if item.source == "simulation"
+        }
     path = config.data_dir / "usage" / "collector.json"
     fd = open_existing_regular(path)
     with os.fdopen(fd, "r", encoding="utf-8") as stream:
@@ -52,26 +67,6 @@ def _load_collector(config: Config, current: datetime) -> dict:
         raise BookingError(
             f"device identity snapshot is unavailable: {collector['state']}"
         )
-    return collector
-
-
-def load_cached_devices(
-    config: Config, now: Optional[datetime] = None
-) -> Dict[int, GpuSnapshot]:
-    """Return per-index identity from the fresh collector snapshot.
-
-    Raises BookingError when the snapshot is missing, unsafe, stale or invalid.
-    Devices without a trusted UUID carry an empty ``device_uuid``; devices with an
-    unknown model carry the unknown placeholder name.
-    """
-    current = now or utc_now()
-    if os.environ.get("BK_GPU_SIM_FILE") and config.broker_socket is None:
-        return {
-            item.index: item
-            for item in snapshot(config)
-            if item.source == "simulation"
-        }
-    collector = _load_collector(config, current)
     devices = {}
     for item in collector["devices"]:
         if not (item.get("device_telemetry") is True or item.get("identity_only") is True):
@@ -84,27 +79,6 @@ def load_cached_devices(
             source="identity-cache",
         )
     return devices
-
-
-def quiet_last_samples(
-    config: Config, now: Optional[datetime] = None
-) -> Dict[int, Optional[datetime]]:
-    """Time of the latest sparse check for each GPU in a quiet window.
-
-    A GPU maps to None when the monitor has not sampled it yet. Unreadable
-    collector status yields no entries.
-    """
-    try:
-        collector = _load_collector(config, now or utc_now())
-    except (BookingError, OSError, ValueError, TypeError, KeyError):
-        return {}
-    return {
-        int(item["gpu"]): (
-            parse_iso(item["last_sampled_at"]) if item.get("last_sampled_at") else None
-        )
-        for item in collector["devices"]
-        if item.get("quiet") is True
-    }
 
 
 def cached_device_names(

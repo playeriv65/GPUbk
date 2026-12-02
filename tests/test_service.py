@@ -158,11 +158,15 @@ class AgentServiceTests(unittest.TestCase):
         self.assertEqual(
             context["policy"]["monitoring"],
             {
-                "quiet_sample_interval_seconds": 1800,
-                "quiet_final_sample_lead_seconds": 60,
-                "sample_interval_seconds": 60.0,
-                "rollup_seconds": 60,
+                "sample_interval_seconds": 600.0,
+                "rollup_seconds": 600,
                 "writer_uid": None,
+                "last_sample": {
+                    "state": "not-seen",
+                    "last_sample_at": None,
+                    "age_seconds": None,
+                    "interval_seconds": None,
+                },
                 "collector": {
                     "schema_version": "gpubk.collector.v1",
                     "state": "not-seen",

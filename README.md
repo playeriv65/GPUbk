@@ -54,7 +54,7 @@ instead, add `--model TEXT`, a case-insensitive substring of the GPU model name
 idle matching devices. `bk st` and `bk agent context` list each GPU's model name.
 Both styles are first-class: use a model for ordinary work and an index for
 systems experiments. The model filter reads the monitor's cached device
-identity, so it works while sampling is paused. Future reservations remain
+identity, so it never queries a live driver. Future reservations remain
 invisible until their start; expiry and service failure clear new visibility.
 Existing CUDA programs retain their inherited environment and device contexts.
 
@@ -62,20 +62,17 @@ CPU and host RAM budgets are declarations checked atomically against the host
 calendar, including renewal. They are not cgroup limits. Rootless defaults use
 one CPU and 1 GiB RAM for omitted budgets when those capacities are enabled.
 
-The monitor samples every GPU once a minute and can reclaim bookings after one
-hour of consecutive trustworthy evidence that the owner never started using the
-reserved GPUs. A living GPU process counts as use even at zero utilization.
-Missing, stale or ambiguous evidence retains the booking; reclamation never
-kills another user's process.
+The monitor samples every GPU every 10 minutes (`monitor_interval_seconds`,
+default 600), including during exclusive bookings: NVML sampling at this rate was
+measured to have no effect on GPU timing. `bk st` and `bk agent context` show the
+time of the last sample, so data read between rounds can be up to 10 minutes old.
 
-An exclusive booking does not pause sampling. A booking made with `--quiet`
-(`bk x 1 2h --quiet`) protects its own GPUs for timing runs: they are sampled
-only at the start, every 30 minutes and in the last minute before the end, and
-every other GPU keeps the normal cadence. A quiet no-show is reclaimed after
-about the same hour. `bk st` and `bk agent context` show such a GPU as `quiet`
-with the time of its last sample, never as idle. Intervals are server settings
-(`quiet_sample_interval_seconds`, `quiet_final_sample_lead_seconds`); see
-[reclamation](docs/RECLAIM.md).
+The monitor can reclaim bookings after one hour of consecutive trustworthy
+evidence that the owner never started using the reserved GPUs. A living GPU
+process counts as use even at zero utilization. Missing, stale or ambiguous
+evidence retains the booking; reclamation never kills another user's process.
+A no-show is reclaimed one hour after the first sample that follows its start,
+that is 60 to 70 minutes after the start. See [reclamation](docs/RECLAIM.md).
 
 `bk server init --default-mode exclusive` makes plain `bk 2 1h` book exclusive;
 `--share N` (or `bk s ...`) then opts into sharing. The default is `shared`.
@@ -179,7 +176,6 @@ bk                 # status and interactive prompt
 bk 1 30m           # reserve one GPU for 30 minutes
 bk 2 1h30m 12g     # two GPUs, 90 minutes, 12 GiB per GPU
 bk x 1 2h           # exclusive reservation
-bk x 1 2h --quiet   # exclusive, GPUs not sampled during the booking
 bk a                # guided reservation
 bk l                # list your reservations
 bk g                # show your current GPU, or suggest one

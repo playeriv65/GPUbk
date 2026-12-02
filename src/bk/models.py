@@ -53,7 +53,6 @@ class BookingRequest:
     excluded_gpus: Optional[List[int]] = None
     host_cpus: Optional[int] = None
     host_memory_mb: Optional[int] = None
-    quiet: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,7 +84,6 @@ class EditRequest:
     excluded_gpus: Optional[List[int]] = None
     host_cpus: Optional[int] = None
     host_memory_mb: Optional[int] = None
-    quiet: Optional[bool] = None
 
 
 class BookingError(RuntimeError):

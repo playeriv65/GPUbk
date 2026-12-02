@@ -5,6 +5,7 @@ from bk.collector_status import (
     COLLECTOR_STATUS_SCHEMA_VERSION,
     CollectorStatusError,
     classify_collector_document,
+    monitor_sample_summary,
     collector_document,
     safe_hostname,
     validate_collector_document,
@@ -64,6 +65,24 @@ class CollectorStatusTests(unittest.TestCase):
         self.assertEqual(stale["state"], "stale")
         self.assertFalse(stale["fresh"])
         self.assertEqual(stale["reported_status"], "running")
+
+    def test_default_ten_minute_cadence_goes_stale_after_three_rounds(self):
+        payload = self.document(
+            heartbeat_interval_seconds=600.0,
+            sample_interval_seconds=600.0,
+            rollup_seconds=600,
+        )
+        fresh = classify_collector_document(payload, now=self.now + timedelta(seconds=1799))
+        stale = classify_collector_document(payload, now=self.now + timedelta(seconds=1801))
+        self.assertTrue(fresh["fresh"])
+        self.assertEqual(fresh["stale_after_seconds"], 1800)
+        self.assertEqual(stale["state"], "stale")
+        summary = monitor_sample_summary(stale)
+        self.assertEqual(summary["last_sample_at"], stale["sampled_at"])
+        self.assertEqual(summary["interval_seconds"], 600.0)
+        self.assertEqual(
+            monitor_sample_summary({"state": "not-seen"})["last_sample_at"], None
+        )
 
     def test_degraded_and_stopped_states_remain_explicit(self):
         degraded_device = dict(self.devices[0], process_utilization=False)

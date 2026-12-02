@@ -10,6 +10,7 @@ from . import __version__
 from .admin_info import administrator_info
 from .advisor import GpuAdvice, build_gpu_advice
 from .allocator import AllocatorDecision, apply_external_allocator
+from .collector_status import monitor_sample_summary
 from .config import Config
 from .gpu_model import apply_model_filter
 from .granularity import floor_to_slot, is_slot_aligned, slot_phrase
@@ -118,7 +119,6 @@ def submit_booking(
     advice: Optional[GpuAdvice] = None,
     host_cpus: Optional[int] = None,
     host_memory_mb: Optional[int] = None,
-    quiet: bool = False,
 ) -> BookingSubmission:
     mode = resolve_booking_mode(config, mode, share_units)
     generated_at = utc_now()
@@ -190,7 +190,6 @@ def submit_booking(
             ),
             expected_memory_mb=expected_memory_mb,
             share_units=effective_share_units if mode == MODE_SHARED else None,
-            quiet=quiet,
         ),
     )
     if replay is not None:
@@ -265,7 +264,6 @@ def submit_booking(
                 expected_memory_mb=expected_memory_mb,
                 gpu_memory_capacity_mb=gpu_advice.memory_capacities_mb,
                 share_units=effective_share_units if mode == MODE_SHARED else None,
-                quiet=quiet,
             ),
         )
     except BaseException:
@@ -313,7 +311,6 @@ def submit_edit(
     advice: Optional[GpuAdvice] = None,
     host_cpus: Optional[int] = None,
     host_memory_mb: Optional[int] = None,
-    quiet: Optional[bool] = None,
 ) -> BookingSubmission:
     generated_at = utc_now()
     ledger = store.load()
@@ -410,7 +407,6 @@ def submit_edit(
         update_expected_memory=request_updates_memory,
         share_units=share_units,
         update_share_units=update_share_units,
-        quiet=quiet,
     )
     replay = find_applied_edit(ledger, config, replay_request)
     if replay is not None:
@@ -470,7 +466,6 @@ def submit_edit(
             gpu_memory_capacity_mb=gpu_advice.memory_capacities_mb,
             share_units=share_units,
             update_share_units=update_share_units,
-            quiet=quiet,
         ),
     )
     return BookingSubmission(
@@ -697,11 +692,10 @@ def build_agent_context(
                 "event_days": config.usage_event_retention_days,
             },
             "monitoring": {
-                "quiet_sample_interval_seconds": config.quiet_sample_interval_seconds,
-                "quiet_final_sample_lead_seconds": config.quiet_final_sample_lead_seconds,
                 "sample_interval_seconds": config.monitor_interval_seconds,
                 "rollup_seconds": config.monitor_rollup_seconds,
                 "writer_uid": config.monitor_uid,
+                "last_sample": monitor_sample_summary(collector),
                 "collector": collector,
             },
         },
@@ -732,7 +726,6 @@ def recommend_booking(
     advice: Optional[GpuAdvice] = None,
     host_cpus: Optional[int] = None,
     host_memory_mb: Optional[int] = None,
-    quiet: bool = False,
 ) -> dict:
     mode = resolve_booking_mode(config, mode, share_units)
     budget = normalize_host_budget(config, host_cpus, host_memory_mb)
@@ -841,7 +834,6 @@ def recommend_booking(
             "duration_seconds": duration_seconds,
             "start_at": to_iso(effective_start),
             "mode": mode,
-            "quiet": quiet,
             "preferred_gpus": list(preferred_gpus)
             if preferred_gpus is not None
             else None,
@@ -1172,7 +1164,6 @@ def _public_reservation(
         "mine": mine,
         "gpus": list(reservation.get("gpus", [])),
         "mode": reservation.get("mode"),
-        "quiet": bool(reservation.get("quiet")),
         "start_at": reservation.get("start_at"),
         "end_at": reservation.get("end_at"),
         "status": reservation.get("status"),

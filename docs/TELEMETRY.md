@@ -44,8 +44,9 @@ root-owned explicit configuration and matching numeric `monitor_uid`.
 Applied `bk u maintain --yes` and `bk u migrate --yes` operations require that
 same UID; their dry-run forms remain read-only.
 
-The bundled monitor samples every 60 seconds and emits 60-second rollups by
-default. `monitor_interval_seconds` and `monitor_rollup_seconds` are versioned
+The bundled monitor samples every 600 seconds (10 minutes) and emits 600-second
+rollups by default; the last sample time is part of the collector document
+(`sampled_at`) and of `policy.monitoring.last_sample` in the Agent context. `monitor_interval_seconds` and `monitor_rollup_seconds` are versioned
 configuration fields with `BK_MONITOR_INTERVAL_SECONDS` and
 `BK_MONITOR_ROLLUP_SECONDS` overrides. A rollup must be at least one sample long
 and an exact multiple of the sampling interval, so accumulated observed time
@@ -64,7 +65,8 @@ The bundled collector writes its first heartbeat after a complete sample, then
 at a bounded low frequency; capability changes are published immediately. A
 graceful exit records `stopped`. An unclean exit leaves the last document in
 place and readers classify it as `stale` after the greater of 30 seconds or
-three heartbeat intervals. The crash path attempts to flush partial rollups,
+three heartbeat intervals (1800 seconds at the default cadence; the heartbeat is
+written every round). The crash path attempts to flush partial rollups,
 but a flush failure never replaces the original collector error. `degraded`
 means collection is alive but at least one
 configured GPU lacks device telemetry, a stable CUDA-compatible identifier, a
@@ -75,11 +77,8 @@ a current monitor replaces it. `process_identity_gap` is empty on an idle GPU;
 it becomes populated only when process telemetry is unavailable or a currently
 observed process cannot be attributed.
 Each heartbeat device may carry an additive `device_name` (printable ASCII, at most 128
-characters) beside its UUID. It is retained for GPUs that are not sampled during a quiet
-reservation, so model-filtered booking (`--model`) reads it from the cached identity and
-never from a live sample. A GPU in a quiet window is reported with `identity_only: true`,
-`quiet: true` and `last_sampled_at` (its latest sparse check, or `null` before the first);
-this deliberate gap does not make the collector `degraded`. A
+characters) beside its UUID. Model-filtered booking (`--model`) reads it from the cached
+identity and never from a live sample. A
 device without `device_name` has an unknown model and is not eligible for a model filter.
 `clock-skew`, `invalid`, and `incompatible` remain explicit rather than being
 treated as fresh data. A fresh heartbeat covering a different number of GPUs

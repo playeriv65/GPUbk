@@ -46,7 +46,7 @@ Recommendation fields:
   case-insensitively, and combines with `exclude_gpus`. A fixed GPU list that includes a
   non-matching device is an error, as is a model that matches no enabled GPU; the error lists the
   distinct model names present. Names come from the monitor's cached device identity, so a device
-  with an unknown name is never eligible and the filter works while a quiet reservation suspends sampling.
+  with an unknown name is never eligible; the filter never queries a live driver.
   The recommendation `request.model` echoes the filter and `capabilities.request_gpu_model_filter`
   advertises support.
 - `available`: whether the requested semantics have a legal slot.
@@ -58,7 +58,7 @@ Recommendation fields:
   equality. Treat any missing capability as degraded evidence, never as proof that launch is safe.
 - Context VRAM fields preserve zero: `memory.used_mb=0` is a known empty reading, while `null`
   means physical memory telemetry is unavailable. Consumers must not merge these states.
-- Context `policy.monitoring` reports the effective sample and rollup cadence; consumers must
+- Context `policy.monitoring` reports the effective sample and rollup cadence and `last_sample` (time and age of the monitor's last sample); consumers must
   not infer finer telemetry precision. `writer_uid` identifies the configured telemetry role,
   not the Agent caller.
 - Context `policy.monitoring.collector` and every `gpubk.usage.v1` response report collector

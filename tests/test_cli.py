@@ -309,7 +309,7 @@ class CliTests(unittest.TestCase):
     def test_config_report_detects_bound_policy_match_and_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            created = self.run_bk(["1", "30m", "--brief"], data_dir)
+            created = self.run_bk(["1", "30m", "-q"], data_dir)
             matching = self.run_bk(["cfg", "--json"], data_dir)
             mismatch = self.run_bk(
                 ["config", "--json"],
@@ -328,7 +328,7 @@ class CliTests(unittest.TestCase):
     def test_daemons_return_config_exit_code_without_creating_runtime_state_on_policy_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            created = self.run_bk(["1", "30m", "--brief"], data_dir)
+            created = self.run_bk(["1", "30m", "-q"], data_dir)
             mismatch_env = {"BK_MAX_SHARED_USERS": "3"}
 
             worker = self.run_bk(["worker", "--once"], data_dir, mismatch_env)
@@ -407,7 +407,7 @@ class CliTests(unittest.TestCase):
                 redirect_stdout(output),
                 redirect_stderr(errors),
             ):
-                result = bk_main(["1", "5m", "--op-id", "warning-test", "--brief"])
+                result = bk_main(["1", "5m", "--op-id", "warning-test", "-q"])
 
             self.assertEqual(result, 0)
             self.assertIn("created:", output.getvalue())
@@ -1673,7 +1673,7 @@ class CliTests(unittest.TestCase):
     def test_list_expands_long_duration_without_changing_total_hours(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            created = self.run_bk(["1", "5d4h20m", "--brief"], data_dir)
+            created = self.run_bk(["1", "5d4h20m", "-q"], data_dir)
             listed = self.run_bk(["l"], data_dir)
 
             self.assertEqual(created.returncode, 0, created.stderr)
@@ -2114,7 +2114,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             env = {"BK_GPU_COUNT": "8", "COLUMNS": "72"}
-            created = self.run_bk(["2", "1h30m", "--brief"], data_dir, env)
+            created = self.run_bk(["2", "1h30m", "-q"], data_dir, env)
             status = self.run_bk(["st"], data_dir, env)
 
             self.assertEqual(created.returncode, 0, created.stderr)
@@ -2126,7 +2126,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             env = {"BK_GPU_COUNT": "8", "BK_MAX_SHARED_USERS": "4", "COLUMNS": "160"}
-            created = self.run_bk(["1", "20m", "--gpu", "0", "--brief"], data_dir, env)
+            created = self.run_bk(["1", "20m", "--gpu", "0", "-q"], data_dir, env)
             status = self.run_bk(["st"], data_dir, env)
 
             self.assertEqual(created.returncode, 0, created.stderr)
@@ -2147,7 +2147,7 @@ class CliTests(unittest.TestCase):
             start = ceil_5m(datetime.now(timezone.utc)) + timedelta(hours=1)
             for offset in range(3):
                 created = self.run_bk(
-                    ["1", "5m", "--start", iso(start + timedelta(minutes=5 * offset)), "--brief"],
+                    ["1", "5m", "--start", iso(start + timedelta(minutes=5 * offset)), "-q"],
                     data_dir,
                 )
                 self.assertEqual(created.returncode, 0, created.stderr)
@@ -2233,11 +2233,30 @@ class CliTests(unittest.TestCase):
 
     def test_quiet_booking_prints_one_result_line(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = self.run_bk(["1", "30m", "--brief"], Path(tmp))
+            result = self.run_bk(["1", "30m", "-q"], Path(tmp))
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(len(result.stdout.splitlines()), 1)
             self.assertTrue(result.stdout.startswith("created:"), result.stdout)
+
+    def test_brief_flag_was_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_bk(["1", "30m", "--brief"], Path(tmp))
+
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_removed_quiet_sampling_flag_is_not_a_booking_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            for argv in (["x", "1", "30m"], ["agent", "recommend", "1", "30m"]):
+                result = self.run_bk([*argv, "--quiet-sampling"], data)
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_status_shows_the_time_of_the_last_monitor_sample(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_bk(["st"], Path(tmp))
+
+            self.assertIn("monitor: no sample recorded (every 600s)", result.stdout)
 
     def test_slots_lists_multiple_read_only_placement_options(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2530,7 +2549,7 @@ class CliTests(unittest.TestCase):
 
     def test_explicit_book_alias_creates_the_same_default_shared_booking(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = self.run_bk(["book", "1", "30m", "--brief"], Path(tmp))
+            result = self.run_bk(["book", "1", "30m", "-q"], Path(tmp))
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(result.stdout.startswith("created:"), result.stdout)

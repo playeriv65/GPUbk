@@ -377,5 +377,96 @@ class NoShowReclamationTests(unittest.TestCase):
         self.assertEqual(claimed, [])
 
 
+class NoShowReclamationAtDefaultCadenceTests(unittest.TestCase):
+    """Reclaim with the default 600 s monitor cadence and one hour of grace."""
+
+    SAMPLE = 600
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.config = Config(data_dir=Path(self.temporary.name), gpu_count=1)
+        self.assertEqual(self.config.monitor_interval_seconds, self.SAMPLE)
+        self.config = replace(self.config, no_show_grace_seconds=3600)
+        self.store = LedgerStore(self.config.data_dir)
+        self.actor = Actor(os.getuid(), "test-owner")
+        self.start = datetime(2030, 1, 1, 12, tzinfo=timezone.utc)
+        self.device = GpuSnapshot(
+            index=0,
+            name="CPU-only fixture",
+            source="simulation",
+            process_telemetry_available=True,
+            memory_total_mb=96000,
+            device_uuid="GPU-00000000-0000-0000-0000-000000000000",
+        )
+        item = {
+            "id": "reservation-1",
+            "uid": self.actor.uid,
+            "username": "test-user",
+            "mode": "exclusive",
+            "gpus": [0],
+            "status": "active",
+            "start_at": to_iso(self.start),
+            "end_at": to_iso(self.start + timedelta(hours=4)),
+        }
+
+        def mutate(ledger):
+            ledger["reservations"] = [item]
+            bind_ledger_policy(ledger, self.config)
+            return ledger, None, [], True
+
+        self.store.transaction(mutate)
+
+    def _observe(self, second):
+        record_no_show_observations(
+            self.store,
+            self.config,
+            [self.device],
+            self.start + timedelta(seconds=second),
+        )
+
+    def _reclaim(self, second):
+        return reclaim_no_shows(
+            self.store,
+            self.config,
+            self.actor,
+            now=self.start + timedelta(seconds=second),
+        )
+
+    def test_no_show_is_reclaimed_one_grace_after_the_first_sample(self):
+        # The first sample lands 120 s after the start; samples follow every 600 s.
+        seconds = list(range(120, 3720 + 1, self.SAMPLE))
+        for second in seconds[:-1]:
+            self._observe(second)
+            self.assertEqual(self._reclaim(second)["reclaimed"], [])
+        self._observe(seconds[-1])
+        self.assertEqual(seconds[-1] - seconds[0], 3600)
+        self.assertEqual(self._reclaim(seconds[-1])["reclaimed"], ["reservation-1"])
+        self.assertEqual(self.store.load()["reservations"][0]["status"], "cancelled")
+
+    def test_a_missed_round_restarts_the_window(self):
+        for second in (120, 720, 1320):
+            self._observe(second)
+        # The monitor was down for 3 rounds: the gap exceeds 2.5 intervals.
+        for second in range(3120, 6720 + 1, self.SAMPLE):
+            self._observe(second)
+            if second < 6720:
+                self.assertEqual(self._reclaim(second)["reclaimed"], [])
+        self.assertEqual(self._reclaim(6720)["reclaimed"], ["reservation-1"])
+
+    def test_evidence_older_than_two_and_a_half_rounds_is_retained(self):
+        for second in range(120, 3720 + 1, self.SAMPLE):
+            self._observe(second)
+        retained = self._reclaim(3720 + 1501)["retained"][0]["reason"]
+        self.assertEqual(retained, "stale-evidence")
+        self.assertEqual(self._reclaim(3720 + 1499)["reclaimed"], ["reservation-1"])
+
+    def test_one_missing_round_does_not_break_the_window(self):
+        for second in (120, 720, 1320, 1920, 2520, 3120, 3720, 4320):
+            if second != 1920:
+                self._observe(second)
+        self.assertEqual(self._reclaim(4320)["reclaimed"], ["reservation-1"])
+
+
 if __name__ == "__main__":
     unittest.main()

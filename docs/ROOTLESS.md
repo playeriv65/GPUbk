@@ -24,7 +24,7 @@ linger. tmux survives SSH disconnection; it does not survive a host reboot.
 
 The new config contains `rootless: true`, the owner's numeric `broker_uid` and
 `monitor_uid`, readable protected ledger modes, a local Unix socket, host resource
-capacities, a 3600-second no-show grace, a 60-second monitor interval and
+capacities, a 3600-second no-show grace, a 600-second monitor interval (and rollup) and
 `default_mode` (`--default-mode shared|exclusive`, default shared). GPU
 capacities are obtained from telemetry.
 The GPU count is explicit so shell visibility never needs topology discovery.
@@ -67,8 +67,8 @@ started reservations can change their end only. Budgets are cooperative
 declarations, not measured CPU impact, cgroup limits or physical RAM guarantees.
 
 An exclusive reservation does not pause sampling: the monitor samples every GPU
-each `monitor_interval_seconds` (default 60). A booking made with `--quiet`
-protects its own GPUs only; see "Quiet reservations" in docs/RECLAIM.md. Driver
+each `monitor_interval_seconds` (default 600). NVML sampling at this rate was
+measured to have no effect on GPU timing. Driver
 queries performed by other programs or launchers remain outside this monitor's
 control; validate the complete deployment before collecting formal performance
 results.

@@ -103,10 +103,6 @@ def _validate_reservation(
     )
     for field in ("host_cpus", "host_memory_mb"):
         _optional_positive_integer(reservation.get(field), f"{path}.{field}")
-    if reservation.get("quiet") is not None and not isinstance(
-        reservation["quiet"], bool
-    ):
-        raise ValueError(f"{path}.quiet must be a boolean")
     operation_id = reservation.get("op_id")
     if operation_id is not None:
         operation_id = _bounded_text(operation_id, f"{path}.op_id", 128)

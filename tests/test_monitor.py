@@ -396,7 +396,12 @@ class UsageMonitorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             self.write_ledger(data_dir, [])
-            config = Config(data_dir=data_dir, gpu_count=1)
+            config = Config(
+                data_dir=data_dir,
+                gpu_count=1,
+                monitor_interval_seconds=2.0,
+                monitor_rollup_seconds=60,
+            )
             audit_store = UsageAuditStore(data_dir)
             device = GpuSnapshot(
                 0,

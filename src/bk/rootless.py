@@ -64,6 +64,7 @@ def initialize_server(
 ) -> Path:
     from .config import (
         DEFAULT_MONITOR_INTERVAL_SECONDS,
+        DEFAULT_MONITOR_ROLLUP_SECONDS,
         MAX_GPU_COUNT,
         Config,
         _open_trusted_config_parent,
@@ -112,7 +113,7 @@ def initialize_server(
         "host_memory_capacity_mb": memory_mb,
         "no_show_grace_seconds": no_show_seconds,
         "monitor_interval_seconds": DEFAULT_MONITOR_INTERVAL_SECONDS,
-        "monitor_rollup_seconds": 60,
+        "monitor_rollup_seconds": DEFAULT_MONITOR_ROLLUP_SECONDS,
         "default_mode": default_mode,
     }
     path = directory / "config.json"

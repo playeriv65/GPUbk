@@ -34,6 +34,11 @@ class LedgerSchemaTests(unittest.TestCase):
         self.assertTrue(ledger["future_top_level"]["kept"])
         self.assertTrue(ledger["reservations"][0]["future_field"]["kept"])
 
+    def test_removed_quiet_field_is_ignored_on_load(self):
+        ledger = {"version": 1, "reservations": [reservation(quiet=True)]}
+
+        validate_ledger_document(ledger)
+
     def test_semantic_fields_fail_closed_with_precise_paths(self):
         cases = (
             ("non-object", "reservations[0] must be an object"),

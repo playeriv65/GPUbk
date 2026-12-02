@@ -1,20 +1,33 @@
 # Upgrading GPUBK
 
-## Quiet reservations and server defaults
+## Monitor cadence and server defaults
 
 - `monitor_pause_on_exclusive` was removed. A configuration that still contains it
-  fails to load with a message to delete the key; exclusive bookings no longer
-  pause sampling. Use `--quiet` on the reservation instead.
-- `monitor_interval_seconds` now defaults to 60 (was 2; rootless init wrote 10).
-  An explicit value in the configuration is unchanged. Collector freshness scales
-  with it: the heartbeat is `max(10, interval, min(60, rollup))` seconds and a
-  heartbeat is stale after `max(30, 3 * heartbeat)` seconds (180 s by default).
-  No-show evidence tolerates a gap of one interval plus 1.5 intervals of jitter.
-- New settings: `quiet_sample_interval_seconds` (1800), `quiet_final_sample_lead_seconds`
-  (60) and `default_mode` (`shared` or `exclusive`, default `shared`).
-- `bk book --quiet` now sets the quiet reservation flag. The former output flag
-  `-q/--quiet` is `-q/--brief`.
-- A reservation record gains an optional boolean `quiet`; older ledgers load unchanged.
+  fails to load with a message to delete the key. Exclusive bookings no longer
+  pause sampling, and there is no timing-protection mode: NVML sampling of all
+  GPUs was measured to have no effect on GPU timing at these intervals (under
+  0.1 ms per query, under 0.001% at a 10-second interval).
+- `monitor_interval_seconds` now defaults to 600 (was 2; rootless init wrote 10)
+  and `monitor_rollup_seconds` to 600 (was 60). A rollup must be at least one
+  sample long, so a configuration that sets a shorter interval keeps working
+  only if its rollup is a multiple of it. An explicit value in the configuration
+  is unchanged. Collector freshness scales with the interval: the heartbeat is
+  `max(10, interval, min(60, rollup))` seconds, written every round, and it is
+  stale after `max(30, 3 * heartbeat)` seconds (1800 s by default). No-show
+  evidence tolerates a gap of 2.5 intervals (1500 s) and is reclaimed only from a
+  sample at most 2.5 intervals old.
+- A no-show is reclaimed one grace period (3600 s) after the first sample that
+  follows its start: 60 to 70 minutes after the start at the default cadence.
+- `bk st` prints `monitor: last sample ...` and `bk agent context` reports
+  `policy.monitoring.last_sample`; monitor data can be up to one interval old.
+- New setting `default_mode` (`shared` or `exclusive`, default `shared`;
+  `bk server init --default-mode`).
+- A `--quiet` reservation flag and `quiet_sample_interval_seconds` /
+  `quiet_final_sample_lead_seconds` existed for a few hours on `main` and were
+  removed. A configuration that still contains these keys fails to load with a
+  message to delete them; a reservation record that still carries `quiet` loads
+  and the field is ignored. `bk book -q/--quiet` keeps its original meaning
+  (print only the result line).
 
 ## Routine upgrade for `/opt/gpubk`
 

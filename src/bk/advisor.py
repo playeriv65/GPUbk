@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Dict, List, Optional, Sequence
 
 from .config import Config
-from .device_identity import cached_device_names, quiet_last_samples
+from .device_identity import cached_device_names
 from .gpu import (
     UNKNOWN_DEVICE_NAME,
     GpuSnapshot,
@@ -16,10 +16,8 @@ from .gpu import (
     snapshot,
 )
 from .monitor import UsageAuditStore
-from .quiet import current_quiet_gpus
 from .timeparse import to_iso, utc_now
 from .usage import (
-    GPU_LIVE_QUIET,
     GpuLiveState,
     HistoricalGpuLoad,
     assess_gpu_live_states,
@@ -38,7 +36,6 @@ class GpuAdvice:
     scores: Dict[int, float]
     order: List[int]
     device_names: Dict[int, str] = field(default_factory=dict)
-    quiet_last_samples: Dict[int, Optional[datetime]] = field(default_factory=dict)
 
     @property
     def memory_capacities_mb(self) -> Dict[int, int]:
@@ -61,7 +58,6 @@ class GpuAdvice:
                     self.historical_loads[index],
                     self.scores[index],
                     self.device_names.get(index),
-                    self.quiet_last_samples,
                 )
                 for index in sorted(self.live_states)
             ],
@@ -76,11 +72,7 @@ def build_gpu_advice(
     at: Optional[datetime] = None,
 ) -> GpuAdvice:
     generated_at = at or utc_now()
-    if snapshots is None:
-        quiet = current_quiet_gpus(config, generated_at)
-        devices = list(snapshot(config, skip=quiet) if quiet else snapshot(config))
-    else:
-        devices = list(snapshots)
+    devices = list(snapshot(config) if snapshots is None else snapshots)
     if history is None:
         history = UsageAuditStore(
             config.data_dir,
@@ -90,11 +82,6 @@ def build_gpu_advice(
             config.storage_gid,
         ).load_load_history()
     live = assess_gpu_live_states(devices, config.gpu_count)
-    quiet_samples = (
-        quiet_last_samples(config, generated_at)
-        if any(item.status == GPU_LIVE_QUIET for item in live.values())
-        else {}
-    )
     historical = historical_gpu_loads(
         history,
         config.gpu_count,
@@ -110,7 +97,6 @@ def build_gpu_advice(
         scores=scores,
         order=gpu_selection_order(live, scores),
         device_names=cached_device_names(config, generated_at),
-        quiet_last_samples=quiet_samples,
     )
 
 
@@ -121,22 +107,10 @@ def _gpu_advice_dict(
     historical: HistoricalGpuLoad,
     score: float,
     cached_name: Optional[str] = None,
-    quiet_samples: Optional[Dict[int, Optional[datetime]]] = None,
 ) -> dict:
     total = snapshot_item.memory_total_mb if snapshot_item is not None else 0
     used = snapshot_item.memory_used_mb if snapshot_item is not None else 0
     memory_known = total > 0
-    live_dict = {
-        "status": live.status,
-        "reason": live.reason,
-        "utilization_percent": live.utilization_percent,
-        "memory_percent": round(live.memory_percent, 3),
-        "process_count": live.process_count,
-    }
-    if live.status == GPU_LIVE_QUIET:
-        # Not sampled during the reservation: never report idle or busy.
-        last = (quiet_samples or {}).get(index)
-        live_dict["last_sample_at"] = to_iso(last) if last is not None else None
     return {
         "index": index,
         "name": cached_name
@@ -144,7 +118,13 @@ def _gpu_advice_dict(
         or UNKNOWN_DEVICE_NAME,
         "temperature_c": snapshot_item.temperature_c if snapshot_item is not None else None,
         "score": score,
-        "live": live_dict,
+        "live": {
+            "status": live.status,
+            "reason": live.reason,
+            "utilization_percent": live.utilization_percent,
+            "memory_percent": round(live.memory_percent, 3),
+            "process_count": live.process_count,
+        },
         "history": {
             "predicted_percent": round(historical.predicted_percent, 3),
             "average_utilization_percent": round(historical.average_utilization_percent, 3),

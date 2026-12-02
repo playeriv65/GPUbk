@@ -8,7 +8,6 @@ from typing import List, Optional, Sequence, Tuple
 
 from .admin_info import administrator_display_lines, administrator_info
 from .advisor import build_gpu_advice
-from .quiet import current_quiet_gpus
 from .announcements import active_announcements
 from .allocator import AllocatorDecision, apply_external_allocator
 from .config import Config
@@ -232,7 +231,6 @@ class TuiState:
     add_duration_steps: int = 6
     add_selected_gpus: set[int] = field(default_factory=set)
     add_booking_mode: str = MODE_SHARED
-    add_quiet: bool = False
     add_expected_memory_mb: Optional[int] = None
     add_model_filter: str = ""
     add_share_units: int = 1
@@ -1100,8 +1098,6 @@ def _editor_banner_text(
         if preview.mode == MODE_SHARED
         else "X"
     )
-    if state.add_quiet:
-        mode += " QUIET"
     gpu_text = ",".join(map(str, preview.selected_gpus)) or "-"
     local_start = preview.start.astimezone()
     local_end = preview.end.astimezone()
@@ -1785,7 +1781,7 @@ def _footer_label(state: TuiState, preview: Optional[AddPreview], width: int) ->
         compact = f" {operation} | arrows | f first | Enter | Esc | ?"
         long = (
             f" {operation} {state.speed_multiplier}x | arrows move | Space GPU | [] duration | ,. quick "
-            "| -/= zoom | Shift faster | v speed | m memory | u share | w quiet | s/x "
+            "| -/= zoom | Shift faster | v speed | m memory | u share | s/x "
             "| 1-9/f earliest | o nearest | g fixed "
             "| r reset | Enter/Esc | ? help "
         )
@@ -1854,7 +1850,6 @@ def _start_add_select(config: Config, state: TuiState) -> None:
         {state.add_cursor_gpu} if state.add_cursor_gpu in config.enabled_gpus else set()
     )
     state.add_booking_mode = config.default_mode
-    state.add_quiet = False
     state.add_expected_memory_mb = None
     state.add_model_filter = ""
     state.add_share_units = 1
@@ -1911,7 +1906,6 @@ def _load_edit_state(config: Config, state: TuiState, reservation: dict) -> None
     state.add_selected_gpus = gpus
     state.add_cursor_gpu = min(gpus) if gpus else 0
     state.add_booking_mode = reservation.get("mode") if reservation.get("mode") in {MODE_SHARED, MODE_EXCLUSIVE} else MODE_SHARED
-    state.add_quiet = bool(reservation.get("quiet"))
     raw_memory = reservation.get("expected_memory_mb")
     state.add_expected_memory_mb = int(raw_memory) if raw_memory is not None else None
     state.add_model_filter = ""
@@ -2071,16 +2065,6 @@ def _handle_add_key(
         state.add_booking_mode = MODE_EXCLUSIVE
         _clear_editor_feedback(state)
         return
-    if key in (ord("w"), ord("W")):
-        state.add_quiet = not state.add_quiet
-        state.message = (
-            "quiet window on: these GPUs are sampled only at start, every "
-            f"{config.quiet_sample_interval_seconds // 60} min and before the end"
-            if state.add_quiet
-            else "quiet window off"
-        )
-        state.error = False
-        return
     if key in (ord("t"), ord("T")):
         _cycle_model_filter(config, state)
         return
@@ -2203,7 +2187,6 @@ def _handle_add_key(
                         gpu_memory_capacity_mb=state.gpu_memory_capacity_mb,
                         share_units=state.add_share_units if preview.mode == MODE_SHARED else None,
                         update_share_units=True,
-                        quiet=state.add_quiet,
                     )
                 result = edit_booking(store, config, request)
             else:
@@ -2221,7 +2204,6 @@ def _handle_add_key(
                         expected_memory_mb=state.add_expected_memory_mb,
                         gpu_memory_capacity_mb=state.gpu_memory_capacity_mb,
                         share_units=state.add_share_units if preview.mode == MODE_SHARED else None,
-                        quiet=state.add_quiet,
                     ),
                 )
         except BookingError as exc:
@@ -2984,8 +2966,7 @@ def _scroll_dialog(stdscr, title: str, lines: Sequence[str]) -> None:
 
 
 def _normalized_snapshots(config: Config) -> List[GpuSnapshot]:
-    quiet_gpus = current_quiet_gpus(config)
-    items = snapshot(config, skip=quiet_gpus) if quiet_gpus else snapshot(config)
+    items = snapshot(config)
     by_index = {item.index: item for item in items}
     result = []
     for index in range(config.gpu_count):

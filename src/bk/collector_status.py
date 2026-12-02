@@ -84,7 +84,6 @@ def validate_collector_document(payload: object) -> dict:
     stable_identifier_fields_present = []
     expected_process_gap = []
     expected_utilization_gap = []
-    quiet_gpus: list[int] = []
     for position, device in enumerate(devices):
         if not isinstance(device, dict):
             raise CollectorStatusError(f"devices[{position}] must be an object")
@@ -133,22 +132,6 @@ def validate_collector_document(payload: object) -> dict:
         ):
             raise CollectorStatusError(
                 "identity-only cache must not claim live telemetry"
-            )
-        quiet = device.get("quiet", False)
-        if not isinstance(quiet, bool):
-            raise CollectorStatusError(f"devices[{position}].quiet must be boolean")
-        if quiet:
-            if not identity_only:
-                raise CollectorStatusError(
-                    "a quiet device must be reported as identity-only"
-                )
-            last_sampled_at = device.get("last_sampled_at")
-            if last_sampled_at is not None:
-                _timestamp(last_sampled_at, f"devices[{position}].last_sampled_at")
-            quiet_gpus.append(gpu)
-        elif "last_sampled_at" in device:
-            raise CollectorStatusError(
-                f"devices[{position}].last_sampled_at is only valid for quiet devices"
             )
         if stable_identifier is True and not device_telemetry and not identity_only:
             raise CollectorStatusError(
@@ -224,15 +207,11 @@ def validate_collector_document(payload: object) -> dict:
             raise CollectorStatusError(
                 "stable_device_identifier_gap must match per-device stable identifier capabilities"
             )
-    # A quiet window is deliberate, so its missing live telemetry is not degradation.
     safety_degraded = bool(
-        set(process_gap) - set(quiet_gpus)
-        or set(identity_gap) - set(quiet_gpus)
+        process_gap
+        or identity_gap
         or stable_identifier_gap
-        or any(
-            not bool(item["device_telemetry"]) and not item.get("quiet", False)
-            for item in devices
-        )
+        or any(not bool(item["device_telemetry"]) for item in devices)
     )
     any_capability_gap = bool(safety_degraded or utilization_gap)
     if state == "running" and safety_degraded:
@@ -339,6 +318,18 @@ def absent_collector_status() -> dict:
         "fresh": None,
         "age_seconds": None,
         "stale_after_seconds": None,
+    }
+
+
+def monitor_sample_summary(collector: dict) -> dict:
+    """Time of the last monitor sample and the worst-case age of monitor data."""
+    seen = collector.get("sampled_at") is not None
+    interval = collector.get("sample_interval_seconds")
+    return {
+        "state": collector.get("state"),
+        "last_sample_at": collector.get("sampled_at") if seen else None,
+        "age_seconds": collector.get("age_seconds") if seen else None,
+        "interval_seconds": interval,
     }
 
 
