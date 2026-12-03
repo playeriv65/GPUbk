@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .config import Config
 from .node_identity import record_node_id, stable_node_identity
+from .reclaim import summarize_reclaims
 from .timeparse import parse_iso, to_iso, utc_now
 from .usage_schema import (
     RESOLUTIONS,
@@ -151,7 +152,9 @@ class UsageQueryService:
         uid: Optional[int] = None,
         limit: int = 1000,
         redact_labels: bool = False,
+        reservations: Optional[Sequence[dict]] = None,
     ) -> dict:
+        """Summarize sampled use per UID; ``reservations`` (the ledger) adds reclaim counts."""
         normalized_start, normalized_end = _normalize_range(start, end)
         generated_at = utc_now()
         self.store.last_warnings = []
@@ -170,7 +173,12 @@ class UsageQueryService:
             MAX_QUERY_RECORDS,
         )
         workloads = self.store.workloads()
-        summaries = _summarize_users(records, workloads, redact_labels)
+        reclaims = None
+        if reservations is not None:
+            reclaims = summarize_reclaims(reservations, normalized_start, normalized_end)
+            if uid is not None:
+                reclaims = {key: value for key, value in reclaims.items() if key == uid}
+        summaries = _summarize_users(records, workloads, redact_labels, reclaims)
         if len(summaries) > limit:
             summaries = summaries[:limit]
             truncated = True
@@ -351,37 +359,47 @@ def summarize_public_rollups(
     return _summarize_users(normalized, workloads, redact_labels)
 
 
-def _summarize_users(records: Sequence[dict], workloads: Dict[int, dict], redact_labels: bool) -> List[dict]:
+def _new_user_group(uid: int, username: str) -> dict:
+    return {
+        "uid": uid,
+        "username": username,
+        "reserved_gpu_seconds": 0.0,
+        "active_gpu_seconds": 0.0,
+        "idle_reserved_gpu_seconds": 0.0,
+        "violation_gpu_seconds": 0.0,
+        "sampled_gpu_seconds": 0.0,
+        "verified_gpu_seconds": 0.0,
+        "inferred_gpu_seconds": 0.0,
+        "ambiguous_gpu_seconds": 0.0,
+        "_sm_total": 0.0,
+        "_sm_samples": 0,
+        "max_sm_percent": None,
+        "max_gpu_memory_mb": 0,
+        "gpus": set(),
+        "nodes": set(),
+        "devices": set(),
+        "statuses": {},
+        "workload_observed_seconds": {},
+    }
+
+
+def _summarize_users(
+    records: Sequence[dict],
+    workloads: Dict[int, dict],
+    redact_labels: bool,
+    reclaims: Optional[Dict[int, dict]] = None,
+) -> List[dict]:
     groups: Dict[int, dict] = {}
+    for uid, item in (reclaims or {}).items():
+        groups[uid] = _new_user_group(uid, item["username"])
     for record in records:
         uid = record.get("uid")
         if uid is None:
             continue
         uid = int(uid)
-        group = groups.setdefault(
-            uid,
-            {
-                "uid": uid,
-                "username": str(record.get("username", uid)),
-                "reserved_gpu_seconds": 0.0,
-                "active_gpu_seconds": 0.0,
-                "idle_reserved_gpu_seconds": 0.0,
-                "violation_gpu_seconds": 0.0,
-                "sampled_gpu_seconds": 0.0,
-                "verified_gpu_seconds": 0.0,
-                "inferred_gpu_seconds": 0.0,
-                "ambiguous_gpu_seconds": 0.0,
-                "_sm_total": 0.0,
-                "_sm_samples": 0,
-                "max_sm_percent": None,
-                "max_gpu_memory_mb": 0,
-                "gpus": set(),
-                "nodes": set(),
-                "devices": set(),
-                "statuses": {},
-                "workload_observed_seconds": {},
-            },
-        )
+        if uid not in groups:
+            groups[uid] = _new_user_group(uid, str(record.get("username", uid)))
+        group = groups[uid]
         observed = max(0.0, float(record.get("observed_seconds", 0)))
         active = max(0.0, float(record.get("active_observed_seconds", 0)))
         status = str(record.get("status", "unknown"))
@@ -446,6 +464,10 @@ def _summarize_users(records: Sequence[dict], workloads: Dict[int, dict], redact
             "ambiguous_gpu_seconds",
         ):
             group[key] = round(group[key], 3)
+        if reclaims is not None:
+            reclaim = reclaims.get(uid, {})
+            group["reclaimed_reservations"] = int(reclaim.get("reclaimed_reservations", 0))
+            group["reclaimed_gpu_seconds"] = round(float(reclaim.get("reclaimed_gpu_seconds", 0.0)), 3)
         group["statuses"] = {key: round(value, 3) for key, value in sorted(group["statuses"].items())}
         group["workloads"] = []
         for workload_id, seconds in sorted(workload_seconds.items(), key=lambda item: (-item[1], item[0])):

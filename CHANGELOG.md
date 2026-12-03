@@ -13,6 +13,9 @@ All notable changes are documented here. The project follows Semantic Versioning
   earlier; active managed jobs still hold it (evidence format version 2).
 - Render the reservation timeline as a Gantt chart image with
   `bk timeline --png PATH` (optional `chart` extra, matplotlib).
+- `bk usage users` lists people by active GPU time and adds a Reclaimed column:
+  how many of each person's bookings were reclaimed when idle, with the booked
+  GPU time released (`reclaimed_reservations`, `reclaimed_gpu_seconds` in JSON).
 
 ## Laboratory fork - 2026-10-14
 

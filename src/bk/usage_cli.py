@@ -8,6 +8,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
+from .broker import ledger_store_for_config
 from .config import Config
 from .monitor import authorize_monitor
 from .timeparse import parse_duration_seconds, parse_iso, utc_now
@@ -101,6 +102,7 @@ def run_usage_cli(argv: List[str], config: Config) -> int:
             resolution=args.resolution,
             uid=uid,
             limit=args.limit,
+            reservations=ledger_store_for_config(config).load().get("reservations", []),
         )
 
     if args.json:
@@ -290,8 +292,11 @@ def _print_users(payload: dict, *, personal: bool = False) -> None:
     if personal and len(users) == 1:
         _print_personal_dashboard(users[0])
         return
-    print(f"{'UID':>7} {'User':<16} {'Active':>9} {'Reserved':>9} {'Idle':>9} {'Viol':>8} {'PeakMem':>9} {'AvgSM':>7} Workloads")
-    for item in users:
+    print(
+        f"{'UID':>7} {'User':<16} {'Active':>9} {'Reserved':>9} {'Idle':>9} {'Viol':>8} "
+        f"{'Reclaimed':>13} {'PeakMem':>9} {'AvgSM':>7} Workloads"
+    )
+    for item in sorted(users, key=lambda user: (-user["active_gpu_seconds"], user["uid"])):
         workloads = ",".join(str(workload.get("label", "?")) for workload in item.get("workloads", [])[:3]) or "-"
         avg_sm = "-" if item.get("avg_sm_percent") is None else f"{item['avg_sm_percent']:.1f}%"
         print(
@@ -300,8 +305,17 @@ def _print_users(payload: dict, *, personal: bool = False) -> None:
             f"{format_usage_duration(int(item['reserved_gpu_seconds'])):>9} "
             f"{format_usage_duration(int(item['idle_reserved_gpu_seconds'])):>9} "
             f"{format_usage_duration(int(item['violation_gpu_seconds'])):>8} "
+            f"{_reclaim_text(item):>13} "
             f"{format_usage_memory(int(item['max_gpu_memory_mb'])):>9} {avg_sm:>7} {workloads}"
         )
+
+
+def _reclaim_text(item: dict) -> str:
+    """Reclaim count with the booked GPU time it released, e.g. ``2 (5h)``."""
+    count = int(item.get("reclaimed_reservations", 0))
+    if not count:
+        return "0"
+    return f"{count} ({format_usage_duration(int(item.get('reclaimed_gpu_seconds', 0)))})"
 
 
 def _print_personal_dashboard(item: dict) -> None:
@@ -335,6 +349,9 @@ def _print_personal_dashboard(item: dict) -> None:
         f"  PEAK VRAM {peak:<8} AVG SM {avg_text:<7} VIOLATION "
         + style(violation_text, violation_role, enabled=colors)
     )
+    if "reclaimed_reservations" in item:
+        reclaimed = int(item["reclaimed_reservations"])
+        print("  RECLAIMED " + style(_reclaim_text(item), "warning" if reclaimed else "muted", enabled=colors))
     verified = max(0, int(item.get("verified_gpu_seconds", 0)))
     inferred = max(0, int(item.get("inferred_gpu_seconds", 0)))
     ambiguous = max(0, int(item.get("ambiguous_gpu_seconds", 0)))

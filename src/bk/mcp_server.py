@@ -178,6 +178,7 @@ class BkMcpBackend:
                 resolution=resolution,
                 uid=self.actor.uid,
                 limit=1,
+                reservations=self.store.load().get("reservations", []),
             ),
             "samples": api.samples(
                 start=start,

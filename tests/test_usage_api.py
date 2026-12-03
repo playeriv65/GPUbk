@@ -55,6 +55,57 @@ class UsageApiTests(unittest.TestCase):
         self.assertEqual(alice["workloads"][0]["kind"], "training")
         self.assertIn("not divided", payload["notes"][1])
 
+    def test_user_summary_counts_reclaims_from_the_ledger(self):
+        workload_id = self.store.register_workload(1001, describe_workload("python train.py"))
+        self.store.append_rollups([self._record(1001, "alice", 0, workload_id, status="ok", active=60)])
+
+        def reclaimed(uid, username, reclaimed_at, gpus, start, end):
+            return {
+                "uid": uid,
+                "username": username,
+                "status": "cancelled",
+                "gpus": gpus,
+                "start_at": start.isoformat(),
+                "end_at": end.isoformat(),
+                "no_show": {"reason": "absent", "reclaimed_at": reclaimed_at.isoformat()},
+            }
+
+        reservations = [
+            # Two GPUs, reclaimed one hour into a three-hour booking: 2 x 2 h released.
+            reclaimed(1001, "alice", self.start + timedelta(hours=1), [0, 1], self.start, self.start + timedelta(hours=3)),
+            # Bob never sampled, reclaimed before his booking started: the whole hour.
+            reclaimed(1002, "bob", self.start, [1], self.start + timedelta(minutes=30), self.start + timedelta(hours=1, minutes=30)),
+            # Outside the query window.
+            reclaimed(1001, "alice", self.start + timedelta(days=2), [0], self.start, self.start + timedelta(days=3)),
+            # Cancelled by its owner, not reclaimed.
+            {**reclaimed(1002, "bob", self.start, [0], self.start, self.start + timedelta(hours=1)), "no_show": None},
+        ]
+
+        payload = self.api.users(
+            start=self.start - timedelta(minutes=1),
+            end=self.start + timedelta(hours=2),
+            reservations=reservations,
+        )
+
+        users = {item["uid"]: item for item in payload["users"]}
+        self.assertEqual(users[1001]["reclaimed_reservations"], 1)
+        self.assertEqual(users[1001]["reclaimed_gpu_seconds"], 4 * 3600)
+        self.assertEqual(users[1002]["username"], "bob")
+        self.assertEqual(users[1002]["reclaimed_reservations"], 1)
+        self.assertEqual(users[1002]["reclaimed_gpu_seconds"], 3600)
+        self.assertEqual(users[1002]["active_gpu_seconds"], 0)
+
+        only_bob = self.api.users(
+            start=self.start - timedelta(minutes=1),
+            end=self.start + timedelta(hours=2),
+            uid=1002,
+            reservations=reservations,
+        )
+        self.assertEqual([item["uid"] for item in only_bob["users"]], [1002])
+
+        without_ledger = self.api.users(start=self.start - timedelta(minutes=1), end=self.start + timedelta(hours=2))
+        self.assertNotIn("reclaimed_reservations", without_ledger["users"][0])
+
     def test_requested_coarser_resolution_is_filled_from_current_minute_data(self):
         workload_id = self.store.register_workload(1001, describe_workload("python train.py"))
         self.store.append_rollups([self._record(1001, "alice", 0, workload_id, status="ok", active=60)])

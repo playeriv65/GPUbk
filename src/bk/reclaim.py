@@ -268,6 +268,44 @@ def _retention_reason(reservation: dict, config: Config, now: datetime) -> str |
     return None
 
 
+def summarize_reclaims(
+    reservations: Sequence[dict], start: datetime, end: datetime
+) -> dict[int, dict]:
+    """Count reservations reclaimed in ``[start, end)`` per owner UID.
+
+    ``reclaimed_gpu_seconds`` is the booked GPU time the reclaim gave back: from the
+    reclaim (or the booking start, if later) to the booking end, times its GPU count.
+    """
+    summary: dict[int, dict] = {}
+    for reservation in reservations:
+        evidence = reservation.get("no_show")
+        if (
+            reservation.get("status") != STATUS_CANCELLED
+            or not isinstance(evidence, dict)
+            or not evidence.get("reclaimed_at")
+        ):
+            continue
+        reclaimed_at = parse_iso(evidence["reclaimed_at"])
+        if not start <= reclaimed_at < end:
+            continue
+        released_from = max(reclaimed_at, parse_iso(reservation["start_at"]))
+        released = max(
+            0.0, (parse_iso(reservation["end_at"]) - released_from).total_seconds()
+        )
+        uid = int(reservation["uid"])
+        item = summary.setdefault(
+            uid,
+            {
+                "username": str(reservation.get("username", uid)),
+                "reclaimed_reservations": 0,
+                "reclaimed_gpu_seconds": 0.0,
+            },
+        )
+        item["reclaimed_reservations"] += 1
+        item["reclaimed_gpu_seconds"] += released * len(reservation["gpus"])
+    return summary
+
+
 def reclaim_no_shows(
     store: LedgerStore,
     config: Config,

@@ -475,8 +475,12 @@ ready-to-run booking command; it is also read-only.
 
 `bk u` reports sampled history only. Future reservations are excluded.
 `Reserved` is past reservation time covered by monitor samples, while `Idle` is
-the sampled part of that time with no GPU process attributed to the user. The
-default personal view is a colored terminal dashboard with the last 7 days by
+the sampled part of that time with no GPU process attributed to the user.
+`Viol` is GPU time used without a matching reservation (unreserved or wrong
+GPU). `Reclaimed` counts the user's bookings reclaimed in the interval after an
+idle period, with the booked GPU time each reclaim released; it comes from the
+ledger, not from samples. `bk u users --since 7d` lists users by active GPU time,
+most first. The default personal view is a colored terminal dashboard with the last 7 days by
 day and the last 4 weeks by week; pass `--no-chart` to omit trends. In the TUI,
 press `u` for the same personal summary without leaving the timeline.
 
