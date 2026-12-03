@@ -674,6 +674,22 @@ and ordinary allocator failures fall back to built-in ordering; an interrupt
 terminates the allocator process group before propagating. See the
 [Agent protocol](https://github.com/lzzmm/GPUbk/blob/main/src/bk/data/codex-skill/gpubk/references/protocol.md).
 
+### Tell every agent on the server
+
+Agents that have never heard of GPUBK usually run `nvidia-smi` first. An
+administrator can put a short notice in front of it:
+
+```bash
+sudo install -m 0755 "$(/opt/gpubk/bin/python -c 'import bk, pathlib; print(pathlib.Path(bk.__file__).parent / "data/shell/nvidia-smi")')" /usr/local/bin/nvidia-smi
+```
+
+It runs the driver's `nvidia-smi` (the next one on `PATH`) with the same
+arguments, output and exit status. A person at a terminal sees nothing else.
+When stderr is captured, as in an agent's shell tool, or `CLAUDECODE` or
+`CODEX_THREAD_ID` is set, it first prints one line on stderr: GPUs here must be
+booked with `bk`, `bk g` shows which ones the user may use,
+and `bk skill install` teaches the agent the rest. Remove the file to undo it.
+
 ## Shared Server Setup
 
 For a shared server, keep GPUBK in an isolated system virtual environment. This

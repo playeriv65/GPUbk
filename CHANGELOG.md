@@ -19,6 +19,9 @@ All notable changes are documented here. The project follows Semantic Versioning
 - The Agent Skill description now asks agents to load it before running anything
   on a GPU and when a GPU is missing or cannot be opened, not only on explicit
   booking requests.
+- Ship an optional `nvidia-smi` notice (`bk/data/shell/nvidia-smi`) for
+  `/usr/local/bin`: unchanged for people at a terminal, one line telling agents to
+  book with `bk`.
 
 ## Laboratory fork - 2026-10-14
 
