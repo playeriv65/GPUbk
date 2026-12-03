@@ -1,6 +1,6 @@
 ---
 name: gpubk
-description: Reserve, release, and query shared-server GPUs with GPUBK, including requests such as "预约 GPU1", "申请显卡", or "释放 GPU". Use for GPU experiment planning, shared or exclusive performance tests, expected VRAM budgets, scheduled commands, and reservation or job status through JSON CLI or MCP.
+description: Book GPUs on this shared server with GPUBK (`bk`). Use before running anything on a GPU here (training, eval, benchmarks, notebooks), when a GPU is missing or cannot be opened, and for requests such as "预约 GPU1", "申请显卡", or "释放 GPU": reserve, release, check status, plan VRAM, schedule commands.
 ---
 
 # GPUBK

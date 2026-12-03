@@ -16,6 +16,9 @@ All notable changes are documented here. The project follows Semantic Versioning
 - `bk usage users` lists people by active GPU time and adds a Reclaimed column:
   how many of each person's bookings were reclaimed when idle, with the booked
   GPU time released (`reclaimed_reservations`, `reclaimed_gpu_seconds` in JSON).
+- The Agent Skill description now asks agents to load it before running anything
+  on a GPU and when a GPU is missing or cannot be opened, not only on explicit
+  booking requests.
 
 ## Laboratory fork - 2026-10-14
 
