@@ -36,19 +36,24 @@ def reservation(username="gong0098", label="dlora-demand-gpu13"):
     }
 
 
-def event(kind, gpu, minute, key, user="liu03486", status="unreserved"):
-    stamp = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc) + timedelta(minutes=minute)
+T0 = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
+
+
+def sample(gpu, minute, user="liu03486", status="unreserved", length=1):
+    def stamp(offset):
+        return (T0 + timedelta(minutes=offset)).isoformat().replace("+00:00", "Z")
+
     return {
-        "event": kind,
         "gpu": gpu,
-        "key": key,
         "username": user,
         "status": status,
-        "timestamp": stamp.isoformat().replace("+00:00", "Z"),
+        "window_start": stamp(minute),
+        "window_end": stamp(minute + length),
     }
 
 
-T0 = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
+def run(gpu, first, last, **kwargs):
+    return [sample(gpu, minute, **kwargs) for minute in range(first, last)]
 
 
 def minutes(use):
@@ -56,61 +61,54 @@ def minutes(use):
 
 
 class UnbookedIntervalTests(unittest.TestCase):
-    def build(self, events, start=0, now=60, gap=600):
+    def build(self, samples, start=0, now=60, gap=60, minimum=600):
         return unbooked_intervals(
-            events, T0 + timedelta(minutes=start), T0 + timedelta(minutes=now), gap
+            samples, T0 + timedelta(minutes=start), T0 + timedelta(minutes=now), gap, minimum
         )
 
-    def test_start_and_stop(self):
-        result = self.build([event("process-start", 4, 5, "a"), event("process-stop", 4, 20, "a")])
-        self.assertEqual([(u.gpu, u.username, minutes(u)) for u in result], [(4, "liu03486", (5, 20))])
+    def test_consecutive_minutes_become_one_span(self):
+        result = self.build(run(4, 5, 25))
+        self.assertEqual([(u.gpu, u.username, minutes(u)) for u in result], [(4, "liu03486", (5, 25))])
 
-    def test_still_running_ends_now(self):
-        result = self.build([event("process-start", 4, 30, "a")], now=45)
-        self.assertEqual(minutes(result[0]), (30, 45))
+    def test_ends_where_a_booking_starts_covering_the_process(self):
+        samples = run(0, 0, 30) + run(0, 30, 60, status="ok")
+        result = self.build(samples)
+        self.assertEqual([minutes(u) for u in result], [(0, 30)])
 
-    def test_clip_to_window_start(self):
-        result = self.build(
-            [event("process-start", 4, 5, "a"), event("process-stop", 4, 20, "a"),
-             event("process-stop", 5, 40, "b")],
-            start=10,
+    def test_minute_with_booked_and_unbooked_records_is_booked(self):
+        samples = run(0, 0, 20) + [sample(0, 20), sample(0, 20, status="ok")]
+        self.assertEqual([minutes(u) for u in self.build(samples)], [(0, 20)])
+
+    def test_wrong_gpu_counts_and_clip_to_window_and_now(self):
+        samples = run(4, 0, 30, status="wrong-gpu")
+        result = self.build(samples, start=10, now=25)
+        self.assertEqual([minutes(u) for u in result], [(10, 25)])
+
+    def test_gap_merge_and_short_spans_dropped(self):
+        samples = run(4, 0, 12) + run(4, 13, 25) + run(4, 40, 45)
+        # Spans 0-12 and 13-25 are a minute apart and merge; 40-45 is under 10 minutes.
+        self.assertEqual([minutes(u) for u in self.build(samples, gap=60)], [(0, 25)])
+        self.assertEqual(
+            [minutes(u) for u in self.build(samples, gap=0)], [(0, 12), (13, 25)]
         )
-        self.assertEqual(sorted((u.gpu, minutes(u)) for u in result), [(4, (10, 20)), (5, (10, 40))])
 
-    def test_merge_overlap_adjacent_and_gap(self):
-        events = [
-            event("process-start", 4, 0, "a"), event("process-stop", 4, 10, "a"),
-            event("process-start", 4, 10, "b"), event("process-stop", 4, 15, "b"),
-            event("process-start", 4, 5, "c"), event("process-stop", 4, 12, "c"),
-            event("process-start", 4, 20, "d"), event("process-stop", 4, 25, "d"),
-            event("process-start", 4, 40, "e"), event("process-stop", 4, 50, "e"),
-        ]
-        spans = [minutes(u) for u in self.build(events, gap=600)]
-        self.assertEqual(spans, [(0, 25), (40, 50)])
+    def test_ten_minute_rollup_windows_are_spans(self):
+        samples = [sample(4, 0, length=10), sample(4, 10, length=10)]
+        self.assertEqual([minutes(u) for u in self.build(samples)], [(0, 20)])
 
     def test_users_and_gpus_stay_separate(self):
-        events = [
-            event("process-start", 4, 0, "a"), event("process-start", 4, 0, "b", user="x"),
-            event("process-start", 5, 0, "c"),
-        ]
+        samples = run(4, 0, 15) + run(4, 0, 15, user="x") + run(5, 0, 15)
         self.assertEqual(
-            sorted((u.gpu, u.username) for u in self.build(events)),
+            sorted((u.gpu, u.username) for u in self.build(samples)),
             [(4, "liu03486"), (4, "x"), (5, "liu03486")],
         )
 
-    def test_booked_and_other_events_excluded(self):
-        events = [
-            event("process-start", 4, 0, "a", status="ok"),
-            event("process-stop", 4, 10, "a", status="ok"),
-            event("workload-change", 4, 0, "w"),
-            event("process-start", 4, 0, "z", status="unreserved") | {"gpu": None},
-        ]
-        self.assertEqual(self.build(events), [])
+    def test_booked_only_is_excluded(self):
+        self.assertEqual(self.build(run(4, 0, 30, status="ok")), [])
 
     def test_nothing_in_future(self):
-        result = self.build([event("process-start", 4, 50, "a"), event("process-stop", 4, 90, "a")], now=60)
-        self.assertEqual(minutes(result[0]), (50, 60))
-        self.assertEqual(self.build([event("process-start", 4, 70, "a")], now=60), [])
+        self.assertEqual(self.build(run(4, 50, 90), now=60, minimum=0)[0].end, T0 + timedelta(minutes=60))
+        self.assertEqual(self.build(run(4, 70, 90), now=60, minimum=0), [])
 
 
 class GanttNamesTests(unittest.TestCase):
@@ -173,7 +171,7 @@ class GanttNamesTests(unittest.TestCase):
                 names={"liu03486": "Pengju"}, unbooked=uses,
             )
         labels = place.call_args[0][2]
-        self.assertEqual([item[3] for item in labels], ["gong0098", "Pengju (no booking)"])
+        self.assertEqual([item[3] for item in labels], ["gong0098", "Pengju"])
         self.assertEqual([item[4] for item in labels], [False, True])
         figure_legend = [t.get_text() for t in place.call_args[0][1].get_legend().get_texts()]
         self.assertEqual(figure_legend, ["exclusive", "shared", "no booking"])
