@@ -111,7 +111,7 @@ broker 只允许该用户预约被允许的 GPU：自动选卡只在其中挑选
 被拒绝并列出允许的 GPU。`bk g`、`bk agent context`（`policy.account_gpu_allowlist`）
 和 `bk doctor` 都会显示这个集合。设备 minor 通过
 `/proc/driver/nvidia/gpus/*/information` 映射为 GPU 编号；该信息不可用时把 minor 当作
-编号并给出提示。没有这类 drop-in 的用户不受影响，文件在每次请求时重新读取。
+编号并给出提示。没有这类 drop-in 的用户不受影响，文件在每次请求时重新读取。受限用户的实时遥测同样通过该 proc 表按 UUID 对应到物理 GPU（slice 内的 NVML 只列出被允许的 GPU 并从 0 重新编号）；进程打不开的 GPU 显示为 unknown。
 
 常用申请可以保存为当前用户的私有预设。预设位于用户自己的 `XDG_CONFIG_HOME`，
 不会保存开始时间；默认仍按实时状态自动选卡，只有显式写入 `-g` 或 `-e` 时才固定或排除 GPU。

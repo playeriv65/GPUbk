@@ -4,6 +4,12 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- Live GPU telemetry is indexed by physical GPU: devices from NVML or
+  nvidia-smi are matched by UUID through `/proc/driver/nvidia/gpus`, so inside a
+  restricted systemd slice (where NVML renumbers visible GPUs from 0) busy-GPU
+  avoidance, `bk g`, `bk st` and the launch guard use the right GPU. GPUs the
+  process cannot see are unknown, not idle. `bk g` no longer calls a GPU with a
+  live unbooked process "suggested now".
 - `bk admin gpu-policy --monitor-interval SECONDS --monitor-rollup SECONDS`
   changes the monitor cadence through the journaled, manifest-consistent config
   update (recorded in `config_updates`), so the trusted config no longer needs

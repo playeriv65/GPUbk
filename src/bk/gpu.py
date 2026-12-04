@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import dataclasses
 import json
 import os
 import pwd
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .config import MAX_GPU_COUNT, MAX_UID, Config
+from .nvidia_proc import read_proc_devices, roots_for
 
 
 @dataclass(frozen=True)
@@ -91,13 +93,41 @@ def snapshot(config: Config) -> List[GpuSnapshot]:
     sampler = _nvml_sampler()
     if sampler is not None:
         try:
-            return sampler.snapshots(config.gpu_count)
+            # All handles are read: the first ones are not necessarily the first GPUs.
+            return _physical_snapshots(config, sampler.snapshots(MAX_GPU_COUNT))
         except Exception:
             _invalidate_nvml_sampler()
     try:
-        return _nvidia_smi_snapshot()[: config.gpu_count]
+        return _physical_snapshots(config, _nvidia_smi_snapshot())
     except Exception:
         return _unknown_snapshots(config)
+
+
+def _physical_snapshots(config: Config, devices: List[GpuSnapshot]) -> List[GpuSnapshot]:
+    """Index driver-reported devices by physical GPU, not by enumeration order.
+
+    Inside a restricted systemd slice NVML and nvidia-smi list only the GPUs the
+    process may open, renumbered from 0. The proc table lists every GPU with its
+    UUID, so each device is matched by UUID. A GPU the process cannot see is
+    reported as unknown, never as idle. Without a usable proc table the
+    enumeration order is kept (the unrestricted case).
+    """
+    table = read_proc_devices(roots_for(config))
+    if len(table) < config.gpu_count:
+        return devices[: config.gpu_count]
+    by_uuid = {item.uuid: item.index for item in table if item.uuid}
+    mapped: Dict[int, GpuSnapshot] = {}
+    for device in devices:
+        physical = by_uuid.get(device.device_uuid)
+        if physical is not None and physical < config.gpu_count:
+            mapped[physical] = dataclasses.replace(device, index=physical)
+    if not mapped and devices:
+        # No device carries a UUID the table knows; enumeration order is all we have.
+        return devices[: config.gpu_count]
+    return [
+        mapped.get(index, GpuSnapshot(index=index, name=UNKNOWN_DEVICE_NAME))
+        for index in range(config.gpu_count)
+    ]
 
 
 def detect_gpu_count() -> int:

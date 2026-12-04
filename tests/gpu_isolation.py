@@ -22,7 +22,7 @@ def isolate_from_live_gpus(test: unittest.TestCase) -> None:
         mock.patch("bk.gpu._nvml_sampler", return_value=None),
         mock.patch("bk.gpu._nvidia_smi_snapshot", side_effect=RuntimeError("live GPU access disabled")),
     )
-    patches += (mock.patch("bk.gpu_access.DEFAULT_ROOTS", EMPTY_ACCESS_ROOTS),)
+    patches += (mock.patch("bk.nvidia_proc.DEFAULT_ROOTS", EMPTY_ACCESS_ROOTS),)
     for patcher in patches:
         patcher.start()
         test.addCleanup(patcher.stop)

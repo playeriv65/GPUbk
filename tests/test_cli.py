@@ -2456,6 +2456,29 @@ class CliTests(unittest.TestCase):
             self.assertIn("exclusive to other-user", result.stdout)
             self.assertIn("GPU 1 | suggested now", result.stdout)
 
+    def test_gpu_shortcut_does_not_suggest_a_gpu_with_an_unbooked_live_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            simulation = data_dir / "gpus.json"
+            busy = {
+                "index": 0, "name": "sim", "memory_used_mb": 900, "memory_total_mb": 32768,
+                "utilization_percent": 100,
+                "processes": [{"pid": 4242, "uid": os.getuid() + 1, "username": "other"}],
+            }
+            simulation.write_text(json.dumps({"gpus": [busy]}), encoding="utf-8")
+            env = {"BK_GPU_SIM_FILE": str(simulation)}
+
+            result = self.run_bk(["g"], data_dir, env)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn("busy now, not suggested", result.stdout)
+            self.assertNotIn("suggested now", result.stdout)
+
+            idle = dict(busy, processes=[], utilization_percent=0, memory_used_mb=0)
+            simulation.write_text(json.dumps({"gpus": [idle]}), encoding="utf-8")
+            result = self.run_bk(["g"], data_dir, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("GPU 0 | suggested now", result.stdout)
+
     def test_common_booking_flags_have_short_forms(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)

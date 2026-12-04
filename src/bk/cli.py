@@ -1448,6 +1448,9 @@ def _gpu_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         return 3
     gpu = int(recommendation["gpus"][0])
     start = parse_iso(recommendation["start_at"])
+    if start <= now and (reason := _unbooked_live_use(gpu, advice)):
+        print(f"GPU {gpu} | busy now, not suggested ({reason}) | {_gpu_live_summary(gpu, advice, snapshots)}")
+        return 3
     when = "now" if start <= now else format_local(start)
     print(f"GPU {gpu} | suggested {when} | {_gpu_live_summary(gpu, advice, snapshots)}")
     if start <= now:
@@ -1497,6 +1500,18 @@ def _print_gpu_set_recommendation(
 
     gpus = [int(gpu) for gpu in recommendation["gpus"]]
     start = parse_iso(recommendation["start_at"])
+    busy = [gpu for gpu in gpus if start <= now and _unbooked_live_use(gpu, advice)]
+    if busy:
+        print(
+            style(
+                f"{len(gpus)} GPUs | busy now, not suggested | {','.join(map(str, gpus))}",
+                "heading",
+                enabled=colors,
+            )
+        )
+        for gpu in gpus:
+            print(f"  GPU {gpu}: {_gpu_live_summary(gpu, advice, snapshots)}")
+        return 3
     when = "now" if start <= now else format_local(start)
     heading = f"{len(gpus)} GPUs | suggested {when} | {','.join(map(str, gpus))}"
     print(style(heading, "heading", enabled=colors))
@@ -1530,6 +1545,17 @@ def _print_exclusive_blocks(
     if len(reservations) > 3:
         message = f"+{len(reservations) - 3} more exclusive reservations; use `bk st`"
         print(style(message, "muted", enabled=colors))
+
+
+def _unbooked_live_use(gpu: int, advice: GpuAdvice) -> str:
+    """Return who is using the GPU right now (a live process), or "" when none is.
+
+    Automatic placement ranks such a GPU last; `bk g` must not call it a suggestion.
+    """
+    live = advice.live_states[gpu]
+    if live.status == "busy" and live.process_count > 0:
+        return live.reason
+    return ""
 
 
 def _gpu_live_summary(gpu: int, advice: GpuAdvice, snapshots: dict) -> str:

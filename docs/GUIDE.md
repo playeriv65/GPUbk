@@ -125,6 +125,9 @@ rejected with the allowed GPUs named. `bk g`, `bk agent context`
 to GPU indices through `/proc/driver/nvidia/gpus/*/information`; if that is
 unavailable the minor is taken as the index and a note says so. Users without
 such a drop-in are unaffected, and the files are re-read on every request.
+Live telemetry of a restricted user is matched to physical GPUs by UUID through
+the same proc table, because NVML inside the slice lists only the allowed GPUs,
+renumbered from 0; GPUs the process cannot open are reported as unknown.
 
 Save common requests as per-user presets. Presets live in the user's private
 `XDG_CONFIG_HOME` and never store a start time. Automatic presets keep placement

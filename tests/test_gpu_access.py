@@ -6,7 +6,8 @@ from pathlib import Path
 from unittest import mock
 
 from bk.config import Config, GpuAccessRoots
-from bk.gpu import GpuSnapshot
+from bk import gpu as gpu_module
+from bk.gpu import GpuProcessSnapshot, GpuSnapshot
 from bk.gpu_access import (
     config_for_uid,
     gpu_allowance,
@@ -21,7 +22,7 @@ from bk.timeparse import utc_now
 
 from test_scheduler import ceil_5m
 
-UUIDS = [f"GPU-{index:08d}-0000-4000-8000-00000000abcd" for index in range(4)]
+UUIDS = [f"GPU-{index:08d}-0000-4000-8000-00000000abcd" for index in range(6)]
 RESTRICTED_UID = 1043
 OPEN_UID = 1000
 
@@ -292,8 +293,102 @@ class LaunchTokenTests(unittest.TestCase):
 
     def test_proc_devices_parse_minor_uuid_and_bus_order(self):
         devices = read_proc_devices(self.host.roots)
-        self.assertEqual([item.uuid for item in devices], UUIDS)
+        self.assertEqual([item.uuid for item in devices], UUIDS[:4])
         self.assertEqual([item.index for item in devices], [0, 1, 2, 3])
+
+
+class FakeSampler:
+    """An NVML that enumerates only the GPUs the slice may open."""
+
+    def __init__(self, visible):
+        self.devices = visible  # list of (uuid, busy)
+
+    def snapshots(self, _count):
+        result = []
+        for index, (uuid, busy) in enumerate(self.devices):
+            processes = (
+                (GpuProcessSnapshot(pid=99, uid=5, username="other", gpu_memory_mb=900),)
+                if busy
+                else ()
+            )
+            result.append(
+                GpuSnapshot(
+                    index=index,
+                    name="fake",
+                    memory_used_mb=900 if busy else 0,
+                    memory_total_mb=96000,
+                    utilization_percent=100 if busy else 0,
+                    processes=processes,
+                    source="nvml",
+                    device_uuid=uuid,
+                )
+            )
+        return result
+
+
+class PhysicalSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.host = FakeHost(Path(self.tmp.name), gpus=6)
+        self.config = Config(
+            data_dir=Path(self.tmp.name) / "data", gpu_count=6, gpu_access_roots=self.host.roots
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def snapshot(self, visible):
+        with mock.patch.object(gpu_module, "_nvml_sampler", return_value=FakeSampler(visible)):
+            return gpu_module.snapshot(self.config)
+
+    def test_renumbered_nvml_devices_are_mapped_by_uuid(self):
+        # The slice allows GPU 2 and 5; NVML lists them as 0 and 1.
+        devices = self.snapshot([(UUIDS[2], True), (UUIDS[5], False)])
+        self.assertEqual([item.index for item in devices], list(range(6)))
+        self.assertEqual(len(devices[2].processes), 1)
+        self.assertEqual(devices[2].device_uuid, UUIDS[2])
+        self.assertEqual(devices[5].processes, ())
+        self.assertEqual(devices[5].source, "nvml")
+
+    def test_invisible_gpus_are_unknown_not_idle(self):
+        from bk.usage import GPU_LIVE_BUSY, GPU_LIVE_IDLE, GPU_LIVE_UNKNOWN, assess_gpu_live_states
+
+        devices = self.snapshot([(UUIDS[2], True), (UUIDS[5], False)])
+        states = assess_gpu_live_states(devices, 6)
+        self.assertEqual(states[2].status, GPU_LIVE_BUSY)
+        self.assertEqual(states[5].status, GPU_LIVE_IDLE)
+        for index in (0, 1, 3, 4):
+            self.assertEqual(states[index].status, GPU_LIVE_UNKNOWN)
+
+    def test_advice_avoids_the_physically_busy_gpu(self):
+        from bk.advisor import build_gpu_advice
+
+        devices = self.snapshot([(UUIDS[2], True), (UUIDS[5], False)])
+        advice = build_gpu_advice(self.config, snapshots=devices, history={})
+        allowed = [gpu for gpu in advice.order if gpu in (2, 5)]
+        self.assertEqual(allowed, [5, 2])
+        self.assertEqual(advice.live_states[2].reason, "user=other pid=99")
+
+    def test_unrestricted_enumeration_keeps_physical_order(self):
+        devices = self.snapshot([(UUIDS[index], index == 3) for index in range(6)])
+        self.assertEqual(len(devices[3].processes), 1)
+        self.assertEqual(devices[0].processes, ())
+
+    def test_unknown_uuids_fall_back_to_enumeration_order(self):
+        devices = self.snapshot([("GPU-not-in-table", False)] * 2)
+        self.assertEqual([item.index for item in devices][:2], [0, 1])
+
+    def test_missing_proc_table_keeps_enumeration_order(self):
+        config = Config(
+            data_dir=Path(self.tmp.name) / "data",
+            gpu_count=2,
+            gpu_access_roots=GpuAccessRoots(unit_dirs=(), nvidia_proc_gpus=Path(self.tmp.name) / "none"),
+        )
+        with mock.patch.object(
+            gpu_module, "_nvml_sampler", return_value=FakeSampler([(UUIDS[2], False), (UUIDS[5], False)])
+        ):
+            devices = gpu_module.snapshot(config)
+        self.assertEqual([item.device_uuid for item in devices], [UUIDS[2], UUIDS[5]])
 
 
 if __name__ == "__main__":
