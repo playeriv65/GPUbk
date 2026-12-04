@@ -4,7 +4,8 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
-- `bk tl --png` labels rows with the GPU index only and renders about 3:1 wide,
+- `bk tl --png` labels rows "<index> <model words>" (for example "0 Server",
+  "2 Max-Q"), dropping words shared by every GPU, and renders about 3:1 wide,
   giving short bookings room for their bar and owner name.
 - `bk tl --png` labels bars with the booking owner's Linux user name and never
   with the booking label, which coding agents often fill with project names.

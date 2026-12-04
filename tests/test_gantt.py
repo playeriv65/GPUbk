@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from bk import gantt
-from bk.gantt import MAX_NAMES_BYTES, bar_text, load_display_names, render_gantt
+from bk.gantt import MAX_NAMES_BYTES, bar_text, load_display_names, render_gantt, row_labels
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,6 +64,7 @@ class GanttNamesTests(unittest.TestCase):
                 path,
                 [reservation()],
                 [0],
+                {},
                 now - timedelta(hours=1),
                 7200,
                 now,
@@ -72,30 +73,30 @@ class GanttNamesTests(unittest.TestCase):
         self.assertEqual([item[3] for item in place.call_args[0][2]], ["Haoyu"])
         self.assertGreater(path.stat().st_size, 0)
 
-    def test_y_labels_are_gpu_indexes_only(self):
-        from matplotlib.axes import Axes
+    def test_mixed_server_and_max_q(self):
+        labels = {0: "PRO 6000 Server", 2: "PRO 6000 Max-Q", 3: "PRO 6000 Server"}
+        self.assertEqual(
+            row_labels([0, 2, 3], labels), ["0 Server", "2 Max-Q", "3 Server"]
+        )
 
-        now = datetime.now(timezone.utc)
-        original = Axes.set_yticklabels
-        with mock.patch.object(
-            Axes, "set_yticklabels", autospec=True, side_effect=original
-        ) as ticks:
-            render_gantt(
-                self.dir / "chart.png",
-                [reservation()],
-                [0, 3, 9],
-                now - timedelta(hours=1),
-                7200,
-                now,
-            )
-        self.assertEqual(ticks.call_args[0][1], ["0", "3", "9"])
+    def test_identical_labels_show_index_only(self):
+        labels = {0: "PRO 6000 Server", 1: "PRO 6000 Server"}
+        self.assertEqual(row_labels([0, 1], labels), ["0", "1"])
+        self.assertEqual(row_labels([3], {3: "PRO 6000 Server"}), ["3"])
+
+    def test_empty_label_shows_index_only(self):
+        labels = {0: "PRO 6000 Server", 1: "", 2: "PRO 6000 Max-Q"}
+        self.assertEqual(
+            row_labels([0, 1, 2, 3], labels), ["0 Server", "1", "2 Max-Q", "3"]
+        )
+        self.assertEqual(row_labels([0, 1], {}), ["0", "1"])
 
     def test_chart_is_wide(self):
         now = datetime.now(timezone.utc)
         for gpus in ([0], list(range(10)), list(range(16))):
             path = self.dir / f"chart{len(gpus)}.png"
             render_gantt(
-                path, [reservation()], gpus, now - timedelta(hours=1), 7200, now
+                path, [reservation()], gpus, {}, now - timedelta(hours=1), 7200, now
             )
             width, height = struct.unpack(">II", path.read_bytes()[16:24])
             self.assertGreaterEqual(width / height, 2.8, (len(gpus), width, height))

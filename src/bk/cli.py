@@ -5081,6 +5081,7 @@ def _status_command(
                 Path(args.png),
                 list_active(store.load(), now),
                 gpus if gpus is not None else list(range(config.gpu_count)),
+                short_model_labels(cached_device_names(config, now)),
                 # Show the last two hours too, so running bookings keep their start.
                 start - timedelta(hours=2) if args.start == "now" else start,
                 window_seconds,

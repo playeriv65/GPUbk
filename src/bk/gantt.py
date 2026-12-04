@@ -50,13 +50,14 @@ def render_gantt(
     path: Path,
     reservations: Iterable[dict],
     gpus: Sequence[int],
+    model_labels: Mapping[int, str],
     start: datetime,
     window_seconds: int,
     now: datetime,
     title: Optional[str] = None,
     names: Optional[Mapping[str, str]] = None,
 ) -> Path:
-    """Draw one row per GPU (labelled by index) and one bar per reservation overlapping the window.
+    """Draw one row per GPU (labelled by index and distinguishing model) and one bar per reservation overlapping the window.
 
     Bars are labelled by the owner's user name, or ``names[user name]`` when given.
     """
@@ -102,7 +103,7 @@ def render_gantt(
             labels.append((left, width, rows[gpu], owner))
     axes.axvline(mdates.date2num(now.astimezone()), color="#d43c3c", linewidth=1.5)
     axes.set_yticks(range(len(gpus)))
-    axes.set_yticklabels([str(gpu) for gpu in gpus], fontsize=FONT_SIZE)
+    axes.set_yticklabels(row_labels(gpus, model_labels), fontsize=FONT_SIZE)
     axes.set_ylim(len(gpus) - 0.5, -0.5)
     axes.set_xlim(mdates.date2num(local_start), mdates.date2num(end))
     axes.xaxis.set_major_formatter(
@@ -142,6 +143,22 @@ def render_gantt(
     figure.savefig(path, format="png")
     plt.close(figure)
     return path
+
+
+def row_labels(gpus: Sequence[int], model_labels: Mapping[int, str]) -> list[str]:
+    """Y-axis labels: the GPU index plus the model words that tell GPUs apart.
+
+    Words present in every non-empty model label are dropped, so "PRO 6000 Server"
+    and "PRO 6000 Max-Q" read "0 Server" and "2 Max-Q". Identical or empty labels
+    leave the index alone.
+    """
+    words = {gpu: model_labels.get(gpu, "").split() for gpu in gpus}
+    known = [set(item) for item in words.values() if item]
+    shared = set.intersection(*known) if known else set()
+    return [
+        f"{gpu} {' '.join(w for w in words[gpu] if w not in shared)}".rstrip()
+        for gpu in gpus
+    ]
 
 
 def _place_labels(figure, axes, labels) -> None:
