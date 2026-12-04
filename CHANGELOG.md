@@ -4,6 +4,12 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- `bk tl --png` also draws GPU use that no booking covered, from the monitor's
+  usage events (`status` "unreserved", all users, past to now): a hatched bar in
+  the lower part of the GPU's row, labelled "<name> (no booking)" (names from
+  `--names`, else the user name), with a "no booking" legend entry. Spans of one
+  user on one GPU are merged. If usage data is unreadable the bars are omitted
+  and one warning goes to stderr.
 - `bk tl --png` labels rows "<index> <model words>" (for example "0 Server",
   "2 Max-Q"), dropping words shared by every GPU, and renders about 3:1 wide,
   giving short bookings room for their bar and owner name.

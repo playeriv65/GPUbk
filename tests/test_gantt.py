@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import struct
 import subprocess
@@ -9,7 +11,15 @@ from pathlib import Path
 from unittest import mock
 
 from bk import gantt
-from bk.gantt import MAX_NAMES_BYTES, bar_text, load_display_names, render_gantt, row_labels
+from bk.gantt import (
+    MAX_NAMES_BYTES,
+    UnbookedUse,
+    bar_text,
+    load_display_names,
+    render_gantt,
+    row_labels,
+    unbooked_intervals,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,6 +34,83 @@ def reservation(username="gong0098", label="dlora-demand-gpu13"):
         "start_at": start.isoformat(),
         "end_at": (start + timedelta(hours=1)).isoformat(),
     }
+
+
+def event(kind, gpu, minute, key, user="liu03486", status="unreserved"):
+    stamp = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc) + timedelta(minutes=minute)
+    return {
+        "event": kind,
+        "gpu": gpu,
+        "key": key,
+        "username": user,
+        "status": status,
+        "timestamp": stamp.isoformat().replace("+00:00", "Z"),
+    }
+
+
+T0 = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
+
+
+def minutes(use):
+    return (use.start - T0).total_seconds() / 60, (use.end - T0).total_seconds() / 60
+
+
+class UnbookedIntervalTests(unittest.TestCase):
+    def build(self, events, start=0, now=60, gap=600):
+        return unbooked_intervals(
+            events, T0 + timedelta(minutes=start), T0 + timedelta(minutes=now), gap
+        )
+
+    def test_start_and_stop(self):
+        result = self.build([event("process-start", 4, 5, "a"), event("process-stop", 4, 20, "a")])
+        self.assertEqual([(u.gpu, u.username, minutes(u)) for u in result], [(4, "liu03486", (5, 20))])
+
+    def test_still_running_ends_now(self):
+        result = self.build([event("process-start", 4, 30, "a")], now=45)
+        self.assertEqual(minutes(result[0]), (30, 45))
+
+    def test_clip_to_window_start(self):
+        result = self.build(
+            [event("process-start", 4, 5, "a"), event("process-stop", 4, 20, "a"),
+             event("process-stop", 5, 40, "b")],
+            start=10,
+        )
+        self.assertEqual(sorted((u.gpu, minutes(u)) for u in result), [(4, (10, 20)), (5, (10, 40))])
+
+    def test_merge_overlap_adjacent_and_gap(self):
+        events = [
+            event("process-start", 4, 0, "a"), event("process-stop", 4, 10, "a"),
+            event("process-start", 4, 10, "b"), event("process-stop", 4, 15, "b"),
+            event("process-start", 4, 5, "c"), event("process-stop", 4, 12, "c"),
+            event("process-start", 4, 20, "d"), event("process-stop", 4, 25, "d"),
+            event("process-start", 4, 40, "e"), event("process-stop", 4, 50, "e"),
+        ]
+        spans = [minutes(u) for u in self.build(events, gap=600)]
+        self.assertEqual(spans, [(0, 25), (40, 50)])
+
+    def test_users_and_gpus_stay_separate(self):
+        events = [
+            event("process-start", 4, 0, "a"), event("process-start", 4, 0, "b", user="x"),
+            event("process-start", 5, 0, "c"),
+        ]
+        self.assertEqual(
+            sorted((u.gpu, u.username) for u in self.build(events)),
+            [(4, "liu03486"), (4, "x"), (5, "liu03486")],
+        )
+
+    def test_booked_and_other_events_excluded(self):
+        events = [
+            event("process-start", 4, 0, "a", status="ok"),
+            event("process-stop", 4, 10, "a", status="ok"),
+            event("workload-change", 4, 0, "w"),
+            event("process-start", 4, 0, "z", status="unreserved") | {"gpu": None},
+        ]
+        self.assertEqual(self.build(events), [])
+
+    def test_nothing_in_future(self):
+        result = self.build([event("process-start", 4, 50, "a"), event("process-stop", 4, 90, "a")], now=60)
+        self.assertEqual(minutes(result[0]), (50, 60))
+        self.assertEqual(self.build([event("process-start", 4, 70, "a")], now=60), [])
 
 
 class GanttNamesTests(unittest.TestCase):
@@ -72,6 +159,45 @@ class GanttNamesTests(unittest.TestCase):
             )
         self.assertEqual([item[3] for item in place.call_args[0][2]], ["Haoyu"])
         self.assertGreater(path.stat().st_size, 0)
+
+    def test_render_unbooked_labels_and_legend(self):
+        now = datetime.now(timezone.utc)
+        uses = [
+            UnbookedUse(1, "liu03486", now - timedelta(hours=1), now),
+            UnbookedUse(7, "ghost", now - timedelta(hours=1), now),
+        ]
+        path = self.dir / "chart.png"
+        with mock.patch.object(gantt, "_place_labels") as place:
+            render_gantt(
+                path, [reservation()], [0, 1], {}, now - timedelta(hours=2), 7200, now,
+                names={"liu03486": "Pengju"}, unbooked=uses,
+            )
+        labels = place.call_args[0][2]
+        self.assertEqual([item[3] for item in labels], ["gong0098", "Pengju (no booking)"])
+        self.assertEqual([item[4] for item in labels], [False, True])
+        figure_legend = [t.get_text() for t in place.call_args[0][1].get_legend().get_texts()]
+        self.assertEqual(figure_legend, ["exclusive", "shared", "no booking"])
+
+    def test_render_without_unbooked_has_no_legend_entry(self):
+        now = datetime.now(timezone.utc)
+        with mock.patch.object(gantt, "_place_labels") as place:
+            render_gantt(self.dir / "c.png", [reservation()], [0], {}, now - timedelta(hours=1), 7200, now)
+        texts = [t.get_text() for t in place.call_args[0][1].get_legend().get_texts()]
+        self.assertEqual(texts, ["exclusive", "shared"])
+
+    def test_cli_unreadable_usage_warns_and_still_renders(self):
+        from bk.cli import main as cli_main
+
+        out = self.dir / "c.png"
+        env = {"BK_DATA_DIR": str(self.dir / "data"), "BK_GPU_COUNT": "1",
+               "BK_GPU_SIM_FILE": str(self.dir / "missing-gpu-simulation.json")}
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(
+            gantt, "load_unbooked_intervals", side_effect=PermissionError("denied")
+        ), contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli_main(["tl", "--png", str(out)]), 0)
+        self.assertEqual(stderr.getvalue().count("warning: unbooked GPU use not drawn"), 1)
+        self.assertTrue(out.exists())
 
     def test_mixed_server_and_max_q(self):
         labels = {0: "PRO 6000 Server", 2: "PRO 6000 Max-Q", 3: "PRO 6000 Server"}

@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Iterable, Mapping, NamedTuple, Optional, Sequence
 
 from .timeparse import parse_iso
+
+if TYPE_CHECKING:
+    from .config import Config
 
 MODE_COLORS = {"exclusive": "#3b6fd8", "shared": "#3aa76d"}
 ROW_HEIGHT = 0.8
@@ -16,6 +19,23 @@ FIGURE_DPI = 160
 MIN_ASPECT = 3.0
 MIN_WIDTH_INCHES = 27.0
 MAX_NAMES_BYTES = 64 * 1024
+UNBOOKED_LABEL = "no booking"
+UNBOOKED_COLOR = "#b03a3a"
+UNBOOKED_FILL = "#f6dede"
+UNBOOKED_HATCH = "////"
+# Hatched bar sits in the lower part of the row; the row spans [-0.4, 0.4] around its index.
+UNBOOKED_CENTER = 0.25
+UNBOOKED_HEIGHT = 0.3
+UNBOOKED_FONT_SIZE = 14
+
+
+class UnbookedUse(NamedTuple):
+    """One user's merged span of GPU use that no booking covered."""
+
+    gpu: int
+    username: str
+    start: datetime
+    end: datetime
 
 
 def load_display_names(path: Path) -> dict[str, str]:
@@ -46,6 +66,81 @@ def bar_text(reservation: Mapping[str, object], names: Mapping[str, str]) -> str
     return names.get(username, username)
 
 
+def unbooked_intervals(
+    events: Iterable[Mapping[str, object]],
+    window_start: datetime,
+    now: datetime,
+    gap_seconds: float,
+) -> list[UnbookedUse]:
+    """Spans of unbooked GPU use per GPU and user, from the monitor's usage events.
+
+    A ``process-start`` with status ``unreserved`` opens a span at its timestamp and the
+    ``process-stop`` with the same ``key`` closes it; a span without a stop runs to ``now``,
+    and a stop without a start in the data begins at ``window_start``. Spans are clipped to
+    ``[window_start, now]``, and those of the same user on the same GPU that overlap or
+    are at most ``gap_seconds`` apart are merged.
+    """
+    opened: dict[str, tuple[int, str, datetime]] = {}
+    closed: list[tuple[int, str, datetime, datetime]] = []
+    stops: dict[str, tuple[int, str, datetime]] = {}
+    for event in events:
+        kind = event.get("event")
+        if kind not in ("process-start", "process-stop") or event.get("status") != "unreserved":
+            continue
+        gpu = event.get("gpu")
+        key = event.get("key")
+        if not isinstance(gpu, int) or not key:
+            continue
+        username = str(event.get("username") or event.get("uid") or "?")
+        stamp = parse_iso(str(event["timestamp"])).astimezone()
+        if kind == "process-start":
+            opened[str(key)] = (gpu, username, stamp)
+        else:
+            stops[str(key)] = (gpu, username, stamp)
+    for key, (gpu, username, stamp) in stops.items():
+        begin = opened.pop(key, (gpu, username, window_start))[2]
+        closed.append((gpu, username, begin, stamp))
+    closed.extend((gpu, username, begin, now) for gpu, username, begin in opened.values())
+
+    per_user: dict[tuple[int, str], list[tuple[datetime, datetime]]] = {}
+    for gpu, username, begin, finish in closed:
+        begin, finish = max(begin, window_start), min(finish, now)
+        if finish > begin:
+            per_user.setdefault((gpu, username), []).append((begin, finish))
+    gap = timedelta(seconds=gap_seconds)
+    merged: list[UnbookedUse] = []
+    for (gpu, username), spans in sorted(per_user.items()):
+        spans.sort()
+        current_start, current_end = spans[0]
+        for begin, finish in spans[1:]:
+            if begin - current_end <= gap:
+                current_end = max(current_end, finish)
+            else:
+                merged.append(UnbookedUse(gpu, username, current_start, current_end))
+                current_start, current_end = begin, finish
+        merged.append(UnbookedUse(gpu, username, current_start, current_end))
+    return merged
+
+
+def load_unbooked_intervals(config: "Config", window_start: datetime, now: datetime) -> list[UnbookedUse]:
+    """Read the monitor's usage events (all users) and build the unbooked spans."""
+    from .usage_api import MAX_QUERY_RECORDS, UsageQueryService
+
+    if window_start >= now:
+        return []
+    payload = UsageQueryService(config).events(
+        start=window_start,
+        end=now,
+        limit=MAX_QUERY_RECORDS,
+        include_workloads=False,
+    )
+    if payload["truncated"]:
+        raise ValueError("usage events exceed the query limit")
+    return unbooked_intervals(
+        payload["records"], window_start.astimezone(), now.astimezone(), config.monitor_interval_seconds
+    )
+
+
 def render_gantt(
     path: Path,
     reservations: Iterable[dict],
@@ -56,10 +151,13 @@ def render_gantt(
     now: datetime,
     title: Optional[str] = None,
     names: Optional[Mapping[str, str]] = None,
+    unbooked: Iterable[UnbookedUse] = (),
 ) -> Path:
     """Draw one row per GPU (labelled by index and distinguishing model) and one bar per reservation overlapping the window.
 
     Bars are labelled by the owner's user name, or ``names[user name]`` when given.
+    ``unbooked`` spans are drawn as hatched bars in the lower part of their GPU's row,
+    labelled "<name> (no booking)".
     """
     try:
         import matplotlib
@@ -75,10 +173,12 @@ def render_gantt(
     local_start = start.astimezone()
     end = local_start + timedelta(seconds=window_seconds)
     rows = {gpu: position for position, gpu in enumerate(gpus)}
-    labels: list[tuple[float, float, int, str]] = []
+    labels: list[tuple] = []
     height = 0.75 * len(gpus) + 1.4
     width = max(MIN_WIDTH_INCHES, MIN_ASPECT * height)
     figure, axes = plt.subplots(figsize=(width, height), dpi=FIGURE_DPI)
+    unbooked = list(unbooked)
+    has_unbooked = any(use.gpu in rows for use in unbooked)
     for reservation in reservations:
         bar_start = max(parse_iso(reservation["start_at"]).astimezone(), local_start)
         bar_end = min(parse_iso(reservation["end_at"]).astimezone(), end)
@@ -100,7 +200,27 @@ def render_gantt(
                 edgecolor="white",
                 linewidth=1,
             )
-            labels.append((left, width, rows[gpu], owner))
+            labels.append((left, width, rows[gpu], owner, False))
+    for use in unbooked:
+        use_start = max(use.start.astimezone(), local_start)
+        use_end = min(use.end.astimezone(), end, now.astimezone())
+        if use.gpu not in rows or use_end <= use_start:
+            continue
+        left = mdates.date2num(use_start)
+        width = mdates.date2num(use_end) - left
+        axes.barh(
+            rows[use.gpu] + UNBOOKED_CENTER,
+            width,
+            left=left,
+            height=UNBOOKED_HEIGHT,
+            facecolor=UNBOOKED_FILL,
+            edgecolor=UNBOOKED_COLOR,
+            hatch=UNBOOKED_HATCH,
+            linewidth=1,
+            zorder=3,
+        )
+        owner = names.get(use.username, use.username) if names else use.username
+        labels.append((left, width, rows[use.gpu] + UNBOOKED_CENTER, f"{owner} ({UNBOOKED_LABEL})", True))
     axes.axvline(mdates.date2num(now.astimezone()), color="#d43c3c", linewidth=1.5)
     axes.set_yticks(range(len(gpus)))
     axes.set_yticklabels(row_labels(gpus, model_labels), fontsize=FONT_SIZE)
@@ -121,14 +241,22 @@ def render_gantt(
     handles = [
         plt.Rectangle((0, 0), 1, 1, color=color) for color in MODE_COLORS.values()
     ]
+    legend_names = list(MODE_COLORS)
+    if has_unbooked:
+        handles.append(
+            plt.Rectangle(
+                (0, 0), 1, 1, facecolor=UNBOOKED_FILL, edgecolor=UNBOOKED_COLOR, hatch=UNBOOKED_HATCH
+            )
+        )
+        legend_names.append(UNBOOKED_LABEL)
     axes.legend(
         handles,
-        list(MODE_COLORS),
+        legend_names,
         loc="upper right",
         fontsize=FONT_SIZE - 1,
         frameon=False,
         bbox_to_anchor=(1, 1.07),
-        ncol=2,
+        ncol=len(legend_names),
     )
     axes.set_title(
         title or f"GPU reservations, updated {now.astimezone():%m-%d %H:%M}",
@@ -162,23 +290,48 @@ def row_labels(gpus: Sequence[int], model_labels: Mapping[int, str]) -> list[str
 
 
 def _place_labels(figure, axes, labels) -> None:
-    """Centre each owner on its bar; an outline keeps text that overflows readable."""
+    """Centre each owner on its bar; an outline keeps text that overflows readable.
+
+    Unbooked labels that do not fit their bar run right from its start clear of other unbooked bars, or are dropped.
+    """
     from matplotlib import patheffects
 
     x_min, x_max = axes.get_xlim()
     data_per_px = (x_max - x_min) / axes.get_window_extent().width
     char_px = FONT_SIZE * 0.62 * figure.dpi / 72
     outline = [patheffects.withStroke(linewidth=2.5, foreground="#1d2b4f")]
-    for left, width, row, owner in labels:
-        half = len(owner) * char_px / 2 * data_per_px
-        x = min(max(left + width / 2, x_min + half), x_max - half)
+    unbooked_outline = [patheffects.withStroke(linewidth=2.5, foreground="white")]
+    spans: dict[int, list[tuple[float, float]]] = {}
+    for left, width, row, _owner, is_unbooked in labels:
+        if is_unbooked:
+            spans.setdefault(round(row - UNBOOKED_CENTER), []).append((left, left + width))
+    for left, width, row, owner, unbooked in labels:
+        size = UNBOOKED_FONT_SIZE if unbooked else FONT_SIZE
+        text_width = len(owner) * char_px * size / FONT_SIZE * data_per_px
+        if not unbooked:
+            half = text_width / 2
+            x = min(max(left + width / 2, x_min + half), x_max - half)
+            align = "center"
+        elif text_width <= width:
+            x, align = left + width / 2, "center"
+        else:
+            # Too long for its bar: run the label right from the bar start, but only
+            # clear of other unbooked bars; otherwise leave the bar unlabelled.
+            x, align = left, "left"
+            index = round(row - UNBOOKED_CENTER)
+            if left + text_width > x_max or any(
+                a < left + text_width and b > left + width and (a, b) != (left, left + width)
+                for a, b in spans[index]
+            ):
+                continue
         axes.text(
             x,
             row,
             owner,
-            ha="center",
+            ha=align,
             va="center",
-            fontsize=FONT_SIZE,
-            color="white",
-            path_effects=outline,
+            fontsize=size,
+            color=UNBOOKED_COLOR if unbooked else "white",
+            path_effects=unbooked_outline if unbooked else outline,
+            zorder=4,
         )
