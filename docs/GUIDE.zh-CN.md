@@ -424,6 +424,12 @@ bk u events --user me --since 7d
 30 分钟 shared 方案。它不会创建预约，需要时执行输出的 `bk 1 30m --gpu N` 即可。
 `bk g 数量` 会只读寻找一组可同时使用的 GPU，并打印可直接执行的预约命令，同样不会预约。
 
+被 `bk g` 标为“busy now, not suggested”的 GPU（别人没有预约却在运行）仍然可以预约，
+例如 `bk 1 2h --gpu 5`。预约会成功，输出随后多一行类似“note: liu03486 is running on
+GPU 5 right now without a booking; your booking stands. Sort it out with them
+directly.”的提示（`--json`：`unbooked_users_on_gpus`）。GPUBK 不会向对方进程发信号，
+请直接与对方协商。
+
 `bk u` 只统计 monitor 已采样到的过去数据，未来预约不会进入任何统计。`Reserved` 是已有
 采样覆盖的历史预约时长，`Idle` 是其中没有检测到该用户 GPU 进程的部分。个人默认视图还
 是彩色终端仪表盘，并画最近 7 天逐日图和最近 4 周逐周图；不看趋势可加

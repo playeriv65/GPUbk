@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Sequence
 
@@ -47,6 +47,7 @@ from .sharing import (
     reservation_share_units,
 )
 from .storage import AUDIT_SCHEMA_VERSION, LedgerStore
+from .usage import USAGE_UNRESERVED, USAGE_WRONG_GPU, classify_process_usage
 from .timeparse import normalize_queue_start, parse_iso, to_iso, utc_now
 from .usage_store import UsageAuditStore
 from .usage_schema import USAGE_API_VERSION
@@ -92,6 +93,8 @@ class BookingSubmission:
     allocator: AllocatorDecision
     share_capacity_units: int
     worker_status: Optional[dict] = None
+    # GPU index -> other users running there now with no booking on it; empty if none.
+    unbooked_users: Dict[int, List[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -239,6 +242,7 @@ def submit_booking(
         if command_argv is not None
         else None
     )
+    active_before = list_active(store.load(), utc_now())
     try:
         result = add_booking(
             store,
@@ -293,7 +297,33 @@ def submit_booking(
         allocator,
         config.max_shared_users,
         _scheduled_job_worker_status(config, actor, result.reservation),
+        _unbooked_users_on_selected(actor, result, gpu_advice, active_before),
     )
+
+
+def _unbooked_users_on_selected(
+    actor: Actor, result: BookingResult, advice: GpuAdvice, active_before: List[dict]
+) -> Dict[int, List[str]]:
+    """Other users with a live GPU process on the new booking's GPUs and no booking on them.
+
+    Booking such a GPU succeeds; the caller reports who to talk to. Only a booking that
+    is active now can collide with a running process, so queued ones report nothing.
+    ``active_before`` is the ledger's active reservations read before the booking was added.
+    """
+    reservation = result.reservation
+    now = utc_now()
+    if not result.created or result.queued or parse_iso(reservation["start_at"]) > now:
+        return {}
+    others = [item for item in active_before if item.get("id") != reservation.get("id")]
+    selected = {int(gpu) for gpu in reservation.get("gpus", [])}
+    found: Dict[int, set] = {}
+    snapshots = [item for item in advice.snapshots if item.index in selected]
+    for gpu, rows in classify_process_usage(snapshots, others, now).items():
+        for row in rows:
+            if row.status in (USAGE_UNRESERVED, USAGE_WRONG_GPU) and row.process.uid != actor.uid:
+                owner = row.process.username or str(row.process.uid)
+                found.setdefault(gpu, set()).add(owner)
+    return {gpu: sorted(users) for gpu, users in sorted(found.items())}
 
 
 def submit_edit(
@@ -1122,6 +1152,9 @@ def booking_result_payload(
         },
         "worker": submission.worker_status,
         "warnings": list(dict.fromkeys(warnings)),
+        "unbooked_users_on_gpus": {
+            str(gpu): users for gpu, users in submission.unbooked_users.items()
+        },
     }
 
 

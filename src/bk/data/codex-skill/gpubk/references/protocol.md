@@ -71,6 +71,7 @@ Recommendation fields:
 - `gpu_details`: live status, predicted recent load, reservation pressure, physical free VRAM, and projected reservation headroom.
 - `nearest_available`: suggestion only when an exact request is unavailable.
 - `share_units_per_gpu` and `share_capacity_units_per_gpu`: integer admission slots requested and available on each GPU. Missing request fields on legacy reservations mean one slot.
+- `unbooked_users_on_gpus` (booking results): GPU index to the other users running there now with no booking on it; the booking itself succeeded.
 - `warnings`: incomplete history, live-busy device, memory assumption, or allocator fallback.
 - Scheduled job objects may include `launch_guard_state=waiting`, `waiting_since`, and a
   privacy-safe `message`; exit status `3` from `bk worker --once` means due work is waiting for

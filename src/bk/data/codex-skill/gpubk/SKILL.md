@@ -179,6 +179,11 @@ never treat names or contact fields as authorization evidence.
 6. Treat explicit start as exact. It may use the active slice boundary or a future boundary,
    never an older historical slice. Do not silently convert it to queueing.
 7. Let GPUBK enforce conflicts and memory limits. Never infer that an unsafe placement is acceptable.
+8. When the user asks for a specific GPU that `bk g` marks "busy now, not suggested" because another
+   user runs there without a booking, book it anyway: the booking is valid and stands. Do not refuse
+   and do not pick another GPU instead. After it succeeds, tell the user the booking was made and who
+   is running there without a booking (CLI `note:` line, JSON `unbooked_users_on_gpus`) so they can
+   sort it out with that person directly. Your own picks still avoid such GPUs.
 
 Use shared mode for workloads that can coexist within both capacity-unit and VRAM limits. Use exclusive mode when the experiment needs the whole device, has unpredictable memory behavior, or must avoid interference.
 

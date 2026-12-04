@@ -4,6 +4,13 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- Booking a GPU on which another user is running right now without a booking
+  succeeds and says so: after the `created:` line the CLI prints one line per
+  GPU ("note: liu03486 is running on GPU 5 right now without a booking; your
+  booking stands. Sort it out with them directly."), replacing the busy
+  warning for that GPU, and `--json` results carry `unbooked_users_on_gpus`.
+  The agent skill books such a GPU when the user asks for it and reports who
+  is running there.
 - `bk tl --png` also draws GPU use that no booking covered, from the monitor's
   usage events (`status` "unreserved", all users, past to now): a hatched bar in
   the lower part of the GPU's row, labelled "<name> (no booking)" (names from

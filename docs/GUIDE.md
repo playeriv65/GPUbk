@@ -505,6 +505,13 @@ reservation; use the printed `bk 1 30m --gpu N` command to book it.
 `bk g COUNT` asks the same question for a simultaneous GPU set and prints a
 ready-to-run booking command; it is also read-only.
 
+A GPU that `bk g` marks "busy now, not suggested" because another user runs on
+it without a booking can still be booked, for example `bk 1 2h --gpu 5`. The
+booking succeeds; the output then adds a line such as "note: liu03486 is running
+on GPU 5 right now without a booking; your booking stands. Sort it out with them
+directly." (`--json`: `unbooked_users_on_gpus`). GPUBK never signals their
+processes.
+
 `bk u` reports sampled history only. Future reservations are excluded.
 `Reserved` is past reservation time covered by monitor samples, while `Idle` is
 the sampled part of that time with no GPU process attributed to the user.

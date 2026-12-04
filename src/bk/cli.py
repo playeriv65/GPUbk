@@ -873,6 +873,7 @@ def _book_command(
                 advice,
                 expected_memory_mb,
                 verbose=args.verbose,
+                unbooked_users=submission.unbooked_users,
             )
     if not args.quiet:
         if allocator.source == "external":
@@ -2728,7 +2729,9 @@ def _add_interactive(config: Config, store: LedgerStore) -> int:
     advice = submission.advice
     reservation = result.reservation
     print(f"{'queued' if result.queued else 'created'}: {_short_id(reservation)} {format_local_range(reservation['start_at'], reservation['end_at'])}")
-    _print_booking_advice(config, store, reservation, advice, expected_memory_mb)
+    _print_booking_advice(
+        config, store, reservation, advice, expected_memory_mb, unbooked_users=submission.unbooked_users
+    )
     if isinstance(reservation.get("job"), dict):
         print(f"job: pending command={reservation['job'].get('summary', 'private command')}")
         _print_scheduled_job_worker(submission)
@@ -4570,6 +4573,7 @@ def _print_booking_advice(
     expected_memory_mb: Optional[int],
     *,
     verbose: bool = False,
+    unbooked_users: Optional[dict] = None,
 ) -> None:
     selected = [int(gpu) for gpu in reservation.get("gpus", [])]
     has_telemetry = any(item.source != "none" for item in advice.snapshots)
@@ -4589,10 +4593,17 @@ def _print_booking_advice(
         for gpu in advice.order
         if gpu not in selected and advice.live_states[gpu].status == "busy"
     ]
-    if busy_selected:
-        details = ", ".join(f"GPU {gpu} ({advice.live_states[gpu].reason})" for gpu in busy_selected)
+    unbooked_users = unbooked_users or {}
+    for gpu, users in unbooked_users.items():
+        print(
+            f"note: {', '.join(users)} {'is' if len(users) == 1 else 'are'} running on GPU {gpu} "
+            "right now without a booking; your booking stands. Sort it out with them directly."
+        )
+    busy_warned = [gpu for gpu in busy_selected if gpu not in unbooked_users]
+    if busy_warned:
+        details = ", ".join(f"GPU {gpu} ({advice.live_states[gpu].reason})" for gpu in busy_warned)
         print(f"warning: selected GPU currently busy: {details}", file=sys.stderr)
-    elif busy_avoided:
+    if busy_avoided and not busy_selected:
         details = ", ".join(f"GPU {gpu} ({advice.live_states[gpu].reason})" for gpu in busy_avoided)
         print(f"note: avoided currently busy {details}")
 

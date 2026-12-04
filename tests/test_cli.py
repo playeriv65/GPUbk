@@ -486,6 +486,53 @@ class CliTests(unittest.TestCase):
             self.assertIn("physical-free-now=", result.stdout)
             self.assertIn("reservation-budget-after=", result.stdout)
 
+    def _busy_gpu_simulation(self, data_dir, owner_uid):
+        simulation = data_dir / "gpus.json"
+        gpu = {
+            "index": 0, "name": "sim", "memory_used_mb": 900, "memory_total_mb": 32768,
+            "utilization_percent": 100,
+            "processes": [{"pid": 4242, "uid": owner_uid, "username": "liu03486"}],
+        }
+        simulation.write_text(json.dumps({"gpus": [gpu]}), encoding="utf-8")
+        return {"BK_GPU_COUNT": "1", "BK_GPU_SIM_FILE": str(simulation)}
+
+    def test_booking_gpu_with_unbooked_user_succeeds_and_names_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            env = self._busy_gpu_simulation(data_dir, os.getuid() + 1)
+
+            result = self.run_bk(["1", "30m", "--gpu", "0"], data_dir, env)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            note = (
+                "note: liu03486 is running on GPU 0 right now without a booking; "
+                "your booking stands. Sort it out with them directly."
+            )
+            self.assertIn(note, result.stdout)
+            self.assertLess(result.stdout.index("created:"), result.stdout.index(note))
+            self.assertNotIn("selected GPU currently busy", result.stderr)
+
+            ledger = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))
+            self.assertEqual(ledger["reservations"][0]["gpus"], [0])
+
+    def test_booking_json_reports_unbooked_users(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            env = self._busy_gpu_simulation(data_dir, os.getuid() + 1)
+            result = self.run_bk(["1", "30m", "--gpu", "0", "--json"], data_dir, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                json.loads(result.stdout)["unbooked_users_on_gpus"], {"0": ["liu03486"]}
+            )
+
+    def test_booking_own_process_or_idle_gpu_has_no_unbooked_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            env = self._busy_gpu_simulation(data_dir, os.getuid())
+            result = self.run_bk(["1", "30m", "--gpu", "0", "--json"], data_dir, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["unbooked_users_on_gpus"], {})
+
     def test_positional_memory_is_shorthand_for_per_gpu_memory(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
