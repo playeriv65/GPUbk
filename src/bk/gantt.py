@@ -11,7 +11,10 @@ from .timeparse import parse_iso
 
 MODE_COLORS = {"exclusive": "#3b6fd8", "shared": "#3aa76d"}
 ROW_HEIGHT = 0.8
-FONT_SIZE = 22
+FONT_SIZE = 30
+FIGURE_DPI = 160
+MIN_ASPECT = 3.0
+MIN_WIDTH_INCHES = 27.0
 MAX_NAMES_BYTES = 64 * 1024
 
 
@@ -47,14 +50,13 @@ def render_gantt(
     path: Path,
     reservations: Iterable[dict],
     gpus: Sequence[int],
-    model_labels: Mapping[int, str],
     start: datetime,
     window_seconds: int,
     now: datetime,
     title: Optional[str] = None,
     names: Optional[Mapping[str, str]] = None,
 ) -> Path:
-    """Draw one row per GPU and one bar per reservation overlapping the window.
+    """Draw one row per GPU (labelled by index) and one bar per reservation overlapping the window.
 
     Bars are labelled by the owner's user name, or ``names[user name]`` when given.
     """
@@ -73,7 +75,9 @@ def render_gantt(
     end = local_start + timedelta(seconds=window_seconds)
     rows = {gpu: position for position, gpu in enumerate(gpus)}
     labels: list[tuple[float, float, int, str]] = []
-    figure, axes = plt.subplots(figsize=(19.5, 0.8 * len(gpus) + 1.6), dpi=220)
+    height = 0.75 * len(gpus) + 1.4
+    width = max(MIN_WIDTH_INCHES, MIN_ASPECT * height)
+    figure, axes = plt.subplots(figsize=(width, height), dpi=FIGURE_DPI)
     for reservation in reservations:
         bar_start = max(parse_iso(reservation["start_at"]).astimezone(), local_start)
         bar_end = min(parse_iso(reservation["end_at"]).astimezone(), end)
@@ -98,13 +102,7 @@ def render_gantt(
             labels.append((left, width, rows[gpu], owner))
     axes.axvline(mdates.date2num(now.astimezone()), color="#d43c3c", linewidth=1.5)
     axes.set_yticks(range(len(gpus)))
-    axes.set_yticklabels(
-        [
-            f"GPU {gpu}  {_short_model(model_labels.get(gpu, ''))}".rstrip()
-            for gpu in gpus
-        ],
-        fontsize=FONT_SIZE,
-    )
+    axes.set_yticklabels([str(gpu) for gpu in gpus], fontsize=FONT_SIZE)
     axes.set_ylim(len(gpus) - 0.5, -0.5)
     axes.set_xlim(mdates.date2num(local_start), mdates.date2num(end))
     axes.xaxis.set_major_formatter(
@@ -144,11 +142,6 @@ def render_gantt(
     figure.savefig(path, format="png")
     plt.close(figure)
     return path
-
-
-def _short_model(label: str) -> str:
-    """First word of the model label ("Max-Q Workstation" -> "Max-Q")."""
-    return label.split()[0] if label.strip() else ""
 
 
 def _place_labels(figure, axes, labels) -> None:

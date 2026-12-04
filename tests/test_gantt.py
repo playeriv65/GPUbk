@@ -1,4 +1,5 @@
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -63,7 +64,6 @@ class GanttNamesTests(unittest.TestCase):
                 path,
                 [reservation()],
                 [0],
-                {},
                 now - timedelta(hours=1),
                 7200,
                 now,
@@ -71,6 +71,34 @@ class GanttNamesTests(unittest.TestCase):
             )
         self.assertEqual([item[3] for item in place.call_args[0][2]], ["Haoyu"])
         self.assertGreater(path.stat().st_size, 0)
+
+    def test_y_labels_are_gpu_indexes_only(self):
+        from matplotlib.axes import Axes
+
+        now = datetime.now(timezone.utc)
+        original = Axes.set_yticklabels
+        with mock.patch.object(
+            Axes, "set_yticklabels", autospec=True, side_effect=original
+        ) as ticks:
+            render_gantt(
+                self.dir / "chart.png",
+                [reservation()],
+                [0, 3, 9],
+                now - timedelta(hours=1),
+                7200,
+                now,
+            )
+        self.assertEqual(ticks.call_args[0][1], ["0", "3", "9"])
+
+    def test_chart_is_wide(self):
+        now = datetime.now(timezone.utc)
+        for gpus in ([0], list(range(10)), list(range(16))):
+            path = self.dir / f"chart{len(gpus)}.png"
+            render_gantt(
+                path, [reservation()], gpus, now - timedelta(hours=1), 7200, now
+            )
+            width, height = struct.unpack(">II", path.read_bytes()[16:24])
+            self.assertGreaterEqual(width / height, 2.8, (len(gpus), width, height))
 
     def run_bk(self, args):
         env = os.environ.copy()
