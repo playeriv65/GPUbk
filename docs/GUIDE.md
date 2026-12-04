@@ -218,7 +218,7 @@ bk slots x 1 30m --limit 3
 
 `--png` bars show the Linux user name of the booking's owner, never the booking
 label. `--names names.json` (valid only with `--png`) maps user names to display
-names, for example `{"gong0098": "Haoyu"}`; users not in the file keep their
+names, for example `{"bob01": "Bob"}`; users not in the file keep their
 user name. The file must be a JSON object of non-empty strings, at most 64 KiB.
 
 `--png` draws a three-column table under one header row: "GPU", "No booking" and
@@ -509,7 +509,7 @@ ready-to-run booking command; it is also read-only.
 
 A GPU that `bk g` marks "busy now, not suggested" because another user runs on
 it without a booking can still be booked, for example `bk 1 2h --gpu 5`. The
-booking succeeds; the output then adds a line such as "note: liu03486 is running
+booking succeeds; the output then adds a line such as "note: carol01 is running
 on GPU 5 right now without a booking; your booking stands. Sort it out with them
 directly." (`--json`: `unbooked_users_on_gpus`). GPUBK never signals their
 processes.

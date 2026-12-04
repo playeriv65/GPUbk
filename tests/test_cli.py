@@ -491,7 +491,7 @@ class CliTests(unittest.TestCase):
         gpu = {
             "index": 0, "name": "sim", "memory_used_mb": 900, "memory_total_mb": 32768,
             "utilization_percent": 100,
-            "processes": [{"pid": 4242, "uid": owner_uid, "username": "liu03486"}],
+            "processes": [{"pid": 4242, "uid": owner_uid, "username": "carol01"}],
         }
         simulation.write_text(json.dumps({"gpus": [gpu]}), encoding="utf-8")
         return {"BK_GPU_COUNT": "1", "BK_GPU_SIM_FILE": str(simulation)}
@@ -505,7 +505,7 @@ class CliTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             note = (
-                "note: liu03486 is running on GPU 0 right now without a booking; "
+                "note: carol01 is running on GPU 0 right now without a booking; "
                 "your booking stands. Sort it out with them directly."
             )
             self.assertIn(note, result.stdout)
@@ -522,7 +522,7 @@ class CliTests(unittest.TestCase):
             result = self.run_bk(["1", "30m", "--gpu", "0", "--json"], data_dir, env)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(
-                json.loads(result.stdout)["unbooked_users_on_gpus"], {"0": ["liu03486"]}
+                json.loads(result.stdout)["unbooked_users_on_gpus"], {"0": ["carol01"]}
             )
 
     def test_booking_own_process_or_idle_gpu_has_no_unbooked_note(self):

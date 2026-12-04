@@ -26,7 +26,7 @@ from bk.gantt import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def reservation(username="gong0098", label="dlora-demand-gpu13"):
+def reservation(username="bob01", label="project-x"):
     start = datetime.now(timezone.utc)
     return {
         "username": username,
@@ -41,7 +41,7 @@ def reservation(username="gong0098", label="dlora-demand-gpu13"):
 T0 = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
 
 
-def sample(gpu, minute, user="liu03486", status="unreserved"):
+def sample(gpu, minute, user="carol01", status="unreserved"):
     def stamp(offset):
         return (T0 + timedelta(minutes=offset)).isoformat().replace("+00:00", "Z")
 
@@ -62,7 +62,7 @@ class CurrentUnbookedTests(unittest.TestCase):
         samples = [sample(4, 0), sample(4, 28), sample(5, 29), sample(6, 29, user="x")]
         # Windows ending at minute 30 are the newest; here that is minute 29's window.
         self.assertEqual(
-            self.build(samples), [UnbookedUse(5, "liu03486"), UnbookedUse(6, "x")]
+            self.build(samples), [UnbookedUse(5, "carol01"), UnbookedUse(6, "x")]
         )
 
     def test_process_covered_by_a_booking_later_is_not_current(self):
@@ -80,7 +80,7 @@ class CurrentUnbookedTests(unittest.TestCase):
             sample(4, 29, user="y", status="ok"),
         ]
         self.assertEqual(
-            self.build(samples), [UnbookedUse(4, "liu03486"), UnbookedUse(4, "x")]
+            self.build(samples), [UnbookedUse(4, "carol01"), UnbookedUse(4, "x")]
         )
 
     def test_stale_samples_and_empty_are_not_current(self):
@@ -102,12 +102,12 @@ class GanttNamesTests(unittest.TestCase):
         return path
 
     def test_label_is_ignored(self):
-        self.assertEqual(bar_text(reservation(), {}), "gong0098")
+        self.assertEqual(bar_text(reservation(), {}), "bob01")
 
     def test_mapping_used_and_fallback_to_user_name(self):
-        names = load_display_names(self.write('{"gong0098": " Haoyu "}'))
-        self.assertEqual(bar_text(reservation(), names), "Haoyu")
-        self.assertEqual(bar_text(reservation("zelin4593"), names), "zelin4593")
+        names = load_display_names(self.write('{"bob01": " Bob "}'))
+        self.assertEqual(bar_text(reservation(), names), "Bob")
+        self.assertEqual(bar_text(reservation("alice01"), names), "alice01")
 
     def test_bad_files_rejected(self):
         for text in ("[]", "{", '{"a": 1}', '{"a": "  "}', '{"a": null}'):
@@ -134,22 +134,22 @@ class GanttNamesTests(unittest.TestCase):
         path = self.dir / "chart.png"
         render_gantt(
             path, [reservation()], [0], {}, now - timedelta(hours=1), 7200, now,
-            names={"gong0098": "Haoyu"},
+            names={"bob01": "Bob"},
         )
-        _, axes = self.draw([reservation()], [], now, {"gong0098": "Haoyu"}, gpus=(0,))
-        self.assertIn("Haoyu", self.texts(axes))
-        self.assertNotIn("dlora-demand-gpu13", self.texts(axes))
+        _, axes = self.draw([reservation()], [], now, {"bob01": "Bob"}, gpus=(0,))
+        self.assertIn("Bob", self.texts(axes))
+        self.assertNotIn("project-x", self.texts(axes))
         self.assertGreater(path.stat().st_size, 0)
 
     def test_no_booking_column_lists_only_unbooked_users_in_red(self):
         now = datetime.now(timezone.utc)
         uses = [
-            UnbookedUse(1, "liu03486"), UnbookedUse(1, "x"),
-            UnbookedUse(2, "le000415"), UnbookedUse(9, "off-chart"),
+            UnbookedUse(1, "carol01"), UnbookedUse(1, "x"),
+            UnbookedUse(2, "dave01"), UnbookedUse(9, "off-chart"),
         ]
-        _, axes = self.draw([reservation()], uses, now, {"liu03486": "Pengju"})
+        _, axes = self.draw([reservation()], uses, now, {"carol01": "Carol"})
         red = {t.get_text(): t.get_position()[1] for t in axes.texts if t.get_color() == gantt.UNBOOKED_COLOR}
-        self.assertEqual(red, {"Pengju, x": 1, "le000415": 2})
+        self.assertEqual(red, {"Carol, x": 1, "dave01": 2})
 
     def test_header_cells_share_one_baseline_and_style(self):
         now = datetime.now(timezone.utc)
@@ -180,12 +180,12 @@ class GanttNamesTests(unittest.TestCase):
     def test_rows_have_full_height_bars_and_centred_row_text(self):
         now = datetime.now(timezone.utc)
         _, axes = self.draw(
-            [reservation()], [UnbookedUse(0, "liu03486")], now
+            [reservation()], [UnbookedUse(0, "carol01")], now
         )
         bars = [bar for container in axes.containers for bar in container]
         self.assertTrue(bars)
         self.assertEqual({round(bar.get_height(), 3) for bar in bars}, {gantt.ROW_HEIGHT})
-        self.assertEqual(self.texts(axes)["liu03486"].get_position()[1], 0)
+        self.assertEqual(self.texts(axes)["carol01"].get_position()[1], 0)
         self.assertEqual(self.texts(axes)["0"].get_position()[1], 0)
 
     def test_aspect_and_last_tick_label_inside_figure(self):

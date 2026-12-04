@@ -192,7 +192,7 @@ bk slots x 1 30m --limit 3
 ```
 
 `--png` 的条上显示预约所有者的 Linux 用户名，从不显示预约标签。`--names names.json`
-（只能与 `--png` 同用）把用户名映射为显示名，例如 `{"gong0098": "Haoyu"}`；
+（只能与 `--png` 同用）把用户名映射为显示名，例如 `{"bob01": "Bob"}`；
 不在文件中的用户仍显示用户名。文件必须是非空字符串组成的 JSON 对象，不超过 64 KiB。
 
 `--png` 画成三栏表格，顶部是同一行表头：“GPU”、“No booking”和时间轴
@@ -427,7 +427,7 @@ bk u events --user me --since 7d
 `bk g 数量` 会只读寻找一组可同时使用的 GPU，并打印可直接执行的预约命令，同样不会预约。
 
 被 `bk g` 标为“busy now, not suggested”的 GPU（别人没有预约却在运行）仍然可以预约，
-例如 `bk 1 2h --gpu 5`。预约会成功，输出随后多一行类似“note: liu03486 is running on
+例如 `bk 1 2h --gpu 5`。预约会成功，输出随后多一行类似“note: carol01 is running on
 GPU 5 right now without a booking; your booking stands. Sort it out with them
 directly.”的提示（`--json`：`unbooked_users_on_gpus`）。GPUBK 不会向对方进程发信号，
 请直接与对方协商。
