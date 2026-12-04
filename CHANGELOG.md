@@ -11,14 +11,16 @@ All notable changes are documented here. The project follows Semantic Versioning
   warning for that GPU, and `--json` results carry `unbooked_users_on_gpus`.
   The agent skill books such a GPU when the user asks for it and reports who
   is running there.
-- `bk tl --png` also shows who is running on a GPU right now without a booking:
-  users with an `unreserved` or `wrong-gpu` record and no `ok` record on that
-  GPU in the monitor's latest per-minute usage sample. Each GPU gets a light-red
-  block with a red dashed edge, drawn from now for 6 hours (the use has no known
-  end), labelled with the users' names, and a "no booking" legend entry. A row
-  whose booking overlaps the block is split: bookings on the top half, the block
-  on the bottom half. No past use is drawn. If the usage data is unreadable or
-  stale, the blocks are omitted and one warning goes to stderr.
+- `bk tl --png` is now a three-column table under one header row ("GPU", "No
+  booking", "Reservations · updated …", with the exclusive/shared legend at the
+  right of the same row and no separate title). The "No booking" column lists, in
+  red and comma-joined, the users running on that GPU in the monitor's latest
+  per-minute usage sample without a booking (`unreserved` or `wrong-gpu` and no
+  `ok` record); users covered by a booking are not listed and nothing is drawn on
+  the timeline for them. Rows are striped from row 1 across all columns; rules,
+  dividers and gridlines share one grey family. If the monitor sample is stale or
+  unreadable the column stays empty and one warning goes to stderr. The last time
+  tick is no longer clipped at the right edge.
 - `bk tl --png` labels rows "<index> <model words>" (for example "0 Server",
   "2 Max-Q"), dropping words shared by every GPU, and renders about 3:1 wide,
   giving short bookings room for their bar and owner name.

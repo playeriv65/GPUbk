@@ -13,10 +13,11 @@ from unittest import mock
 from bk import gantt
 from bk.gantt import (
     MAX_NAMES_BYTES,
-    UNBOOKED_BLOCK_SECONDS,
     UnbookedUse,
     bar_text,
     current_unbooked,
+    draw_gantt,
+    load_current_unbooked,
     load_display_names,
     render_gantt,
     row_labels,
@@ -117,76 +118,97 @@ class GanttNamesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_display_names(self.dir / "missing.json")
 
+    def draw(self, reservations, unbooked, now, names=None, gpus=(0, 1, 2)):
+        figure, axes = draw_gantt(
+            reservations, list(gpus), {}, now - timedelta(hours=2), 48 * 3600, now,
+            names, unbooked,
+        )
+        self.addCleanup(figure.clear)
+        return figure, axes
+
+    def texts(self, axes):
+        return {item.get_text(): item for item in axes.texts}
+
     def test_render_draws_names_not_labels(self):
         now = datetime.now(timezone.utc)
         path = self.dir / "chart.png"
-        with mock.patch.object(gantt, "_place_labels") as place:
-            render_gantt(
-                path,
-                [reservation()],
-                [0],
-                {},
-                now - timedelta(hours=1),
-                7200,
-                now,
-                names={"gong0098": "Haoyu"},
-            )
-        self.assertEqual([item[3] for item in place.call_args[0][2]], ["Haoyu"])
+        render_gantt(
+            path, [reservation()], [0], {}, now - timedelta(hours=1), 7200, now,
+            names={"gong0098": "Haoyu"},
+        )
+        _, axes = self.draw([reservation()], [], now, {"gong0098": "Haoyu"}, gpus=(0,))
+        self.assertIn("Haoyu", self.texts(axes))
+        self.assertNotIn("dlora-demand-gpu13", self.texts(axes))
         self.assertGreater(path.stat().st_size, 0)
 
-    def render(self, reservations, unbooked, now, names=None):
-        with mock.patch.object(gantt, "_place_labels") as place:
-            render_gantt(
-                self.dir / "chart.png", reservations, [0, 1, 2], {}, now - timedelta(hours=2),
-                48 * 3600, now, names=names, unbooked=unbooked,
-            )
-        figure, axes, labels = place.call_args[0]
-        return axes, labels
-
-    def test_unbooked_block_is_fixed_length_full_height_and_centred(self):
-        import matplotlib.dates as mdates
-
+    def test_no_booking_column_lists_only_unbooked_users_in_red(self):
         now = datetime.now(timezone.utc)
-        axes, labels = self.render(
-            [reservation()], [UnbookedUse(1, "liu03486")], now, {"liu03486": "Pengju"}
+        uses = [
+            UnbookedUse(1, "liu03486"), UnbookedUse(1, "x"),
+            UnbookedUse(2, "le000415"), UnbookedUse(9, "off-chart"),
+        ]
+        _, axes = self.draw([reservation()], uses, now, {"liu03486": "Pengju"})
+        red = {t.get_text(): t.get_position()[1] for t in axes.texts if t.get_color() == gantt.UNBOOKED_COLOR}
+        self.assertEqual(red, {"Pengju, x": 1, "le000415": 2})
+
+    def test_header_cells_share_one_baseline_and_style(self):
+        now = datetime.now(timezone.utc)
+        _, axes = self.draw([reservation()], [], now)
+        texts = self.texts(axes)
+        cells = [texts["GPU"], texts["No booking"]] + [
+            t for text, t in texts.items() if text.startswith("Reservations \u00b7 updated ")
+        ]
+        self.assertEqual(len(cells), 3)
+        self.assertEqual(len({t.get_position()[1] for t in cells}), 1)
+        self.assertEqual({t.get_fontsize() for t in cells}, {gantt.HEADER_FONT_SIZE})
+        self.assertEqual(len({t.get_color() for t in cells}), 1)
+        self.assertEqual(len({t.get_fontweight() for t in cells}), 1)
+        self.assertEqual(axes.get_title(loc="left"), "")
+
+    def test_legend_sits_in_header_row_outside_the_plot_data_region(self):
+        now = datetime.now(timezone.utc)
+        _, axes = self.draw([reservation()], [], now)
+        texts = self.texts(axes)
+        header_y = texts["GPU"].get_position()[1]
+        for name in ("exclusive", "shared"):
+            self.assertEqual(texts[name].get_position()[1], header_y)
+            self.assertGreater(texts[name].get_position()[1], 1.0)
+            self.assertLessEqual(texts[name].get_position()[0], 1.0)
+        self.assertIsNone(axes.get_legend())
+        self.assertNotIn("no booking", texts)
+
+    def test_rows_have_full_height_bars_and_centred_row_text(self):
+        now = datetime.now(timezone.utc)
+        _, axes = self.draw(
+            [reservation()], [UnbookedUse(0, "liu03486")], now
         )
-        self.assertEqual([item[3] for item in labels], ["gong0098", "Pengju"])
-        left, width, centre, _ = labels[1]
-        self.assertAlmostEqual(left, mdates.date2num(now), places=4)
-        self.assertAlmostEqual(width * 86400, UNBOOKED_BLOCK_SECONDS, delta=1)
-        self.assertEqual(centre, 1)
-        patch = [p for p in axes.patches if p.get_linestyle() == "--"][0]
-        self.assertAlmostEqual(patch.get_height(), gantt.ROW_HEIGHT)
-        self.assertEqual([t.get_text() for t in axes.get_legend().get_texts()],
-                         ["exclusive", "shared", "no booking"])
+        bars = [bar for container in axes.containers for bar in container]
+        self.assertTrue(bars)
+        self.assertEqual({round(bar.get_height(), 3) for bar in bars}, {gantt.ROW_HEIGHT})
+        self.assertEqual(self.texts(axes)["liu03486"].get_position()[1], 0)
+        self.assertEqual(self.texts(axes)["0"].get_position()[1], 0)
 
-    def test_row_with_overlapping_booking_is_split(self):
+    def test_aspect_and_last_tick_label_inside_figure(self):
         now = datetime.now(timezone.utc)
-        axes, labels = self.render(
-            [reservation()], [UnbookedUse(0, "liu03486"), UnbookedUse(1, "x")], now
-        )
-        by_text = {item[3]: item for item in labels}
-        self.assertEqual(by_text["gong0098"][2], -gantt.SPLIT_OFFSET)
-        self.assertEqual(by_text["liu03486"][2], gantt.SPLIT_OFFSET)
-        self.assertEqual(by_text["x"][2], 1)
-        heights = sorted({round(p.get_height(), 3) for p in axes.patches})
-        self.assertIn(round(gantt.SPLIT_HEIGHT, 3), heights)
+        for gpus in ((0,), tuple(range(10))):
+            figure, axes = self.draw([reservation()], [], now, gpus=gpus)
+            width, height = figure.get_size_inches()
+            self.assertGreaterEqual(width / height, 2.99)
+            figure.canvas.draw()
+            figure_px = figure.get_figwidth() * figure.dpi
+            for label in axes.get_xticklabels():
+                if label.get_text():
+                    self.assertLessEqual(label.get_window_extent().x1, figure_px)
 
-    def test_booking_that_does_not_reach_now_keeps_full_row(self):
+    def test_stale_monitor_sample_raises(self):
         now = datetime.now(timezone.utc)
-        past = reservation()
-        past["start_at"] = (now - timedelta(hours=3)).isoformat()
-        past["end_at"] = (now - timedelta(hours=1)).isoformat()
-        _, labels = self.render([past], [UnbookedUse(0, "liu03486")], now)
-        self.assertEqual([item[2] for item in labels], [0, 0])
+        payload = {"collector": {"fresh": False, "state": "stale"}, "records": []}
+        with mock.patch("bk.usage_api.UsageQueryService") as service:
+            service.return_value.samples.return_value = payload
+            with self.assertRaisesRegex(ValueError, "stale"):
+                load_current_unbooked(mock.Mock(), now)
 
-    def test_no_unbooked_has_no_legend_entry(self):
-        now = datetime.now(timezone.utc)
-        axes, _ = self.render([reservation()], [], now)
-        self.assertEqual([t.get_text() for t in axes.get_legend().get_texts()],
-                         ["exclusive", "shared"])
-
-    def test_cli_unreadable_usage_warns_and_still_renders(self):
+    def test_cli_stale_sample_warns_and_leaves_column_empty(self):
         from bk.cli import main as cli_main
 
         out = self.dir / "c.png"
@@ -194,7 +216,7 @@ class GanttNamesTests(unittest.TestCase):
                "BK_GPU_SIM_FILE": str(self.dir / "missing-gpu-simulation.json")}
         stderr = io.StringIO()
         with mock.patch.dict(os.environ, env), mock.patch.object(
-            gantt, "load_current_unbooked", side_effect=PermissionError("denied")
+            gantt, "load_current_unbooked", side_effect=ValueError("monitor sample is stale")
         ), contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli_main(["tl", "--png", str(out)]), 0)
         self.assertEqual(stderr.getvalue().count("warning: unbooked GPU use not drawn"), 1)
