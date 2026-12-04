@@ -534,10 +534,14 @@ records. Every GPU is sampled at this cadence, also during exclusive reservation
 `bk st` and `bk agent context` show the time of the last sample (`monitor: last
 sample ...`, `policy.monitoring.last_sample`), so a reader knows the monitor data
 can be up to 10 minutes old; a collector heartbeat is `stale` after three rounds
-(30 minutes). Set
-`monitor_interval_seconds` and `monitor_rollup_seconds` in the trusted config to
-tune this for the server; the rollup must be an exact multiple of the sample
-interval and at least as long as it. Command-line `--interval` and `--rollup` values override one run.
+(30 minutes). Tune this for the server with
+`sudo bk admin gpu-policy --monitor-interval 60 --monitor-rollup 600 --yes`
+(stop the broker and monitor first; the command prints the restart line). It
+updates `monitor_interval_seconds` and `monitor_rollup_seconds` in the trusted
+config and the install manifest together, so later `bk admin install` runs still
+match; do not edit `/etc/gpubk/config.json` by hand. Either flag may be given
+alone; the rollup must be an exact multiple of the sample interval and at least
+as long as it. Command-line `--interval` and `--rollup` values override one run.
 
 Process status is based on the process UID and active reservation:
 `ok`, `wrong-gpu`, `unreserved`, `unknown`, or `system`. Command lines are

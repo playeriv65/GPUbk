@@ -438,9 +438,12 @@ monitor 还会原子更新一个很小的 `usage/collector.json` 心跳。Usage 
 `degraded`，因此受保护定时任务仍无法启动时，启动后的 doctor 验收也不会误报成功。
 若主机使用 `hidepid` 或容器化 `/proc`，只把管理员批准的进程可见组授予 monitor 账号；
 不要为了消除该缺口而直接让采集器以 root 运行。
-默认每 600 秒（10 分钟）采样，并折叠为 600 秒记录；独占预约期间同样采样。`bk st` 与 `bk agent context` 会显示最近一次采样时间（`policy.monitoring.last_sample`），monitor 数据最多滞后 10 分钟；collector 心跳在三个采样周期（30 分钟）后判为 `stale`。管理员可在可信配置中调整
-`monitor_interval_seconds` 与 `monitor_rollup_seconds`；聚合窗口必须是采样间隔的
-整数倍且不短于采样间隔。命令行 `--interval`、`--rollup` 只覆盖本次运行。
+默认每 600 秒（10 分钟）采样，并折叠为 600 秒记录；独占预约期间同样采样。`bk st` 与 `bk agent context` 会显示最近一次采样时间（`policy.monitoring.last_sample`），monitor 数据最多滞后 10 分钟；collector 心跳在三个采样周期（30 分钟）后判为 `stale`。管理员用
+`sudo bk admin gpu-policy --monitor-interval 60 --monitor-rollup 600 --yes`
+调整（先停止 broker 和 monitor，命令会打印重启命令）；它同时更新可信配置里的
+`monitor_interval_seconds`、`monitor_rollup_seconds` 和安装清单，之后的
+`bk admin install` 仍然一致，不要手工编辑 `/etc/gpubk/config.json`。两个参数可单独给出；
+聚合窗口必须是采样间隔的整数倍且不短于采样间隔。命令行 `--interval`、`--rollup` 只覆盖本次运行。
 
 进程状态根据进程 UID 和有效预约判断，包括 `ok`、`wrong-gpu`、`unreserved`、
 `unknown` 和 `system`。命令行写入共享日志前会缩减为安全标签。

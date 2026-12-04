@@ -4,6 +4,10 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- `bk admin gpu-policy --monitor-interval SECONDS --monitor-rollup SECONDS`
+  changes the monitor cadence through the journaled, manifest-consistent config
+  update (recorded in `config_updates`), so the trusted config no longer needs
+  hand edits that break `bk admin install`. The existing restart hint applies.
 - Per-user GPU allowlist read from the administrators' systemd drop-ins
   (`user-<UID>.slice.d/*.conf`, `DevicePolicy=closed|strict` plus
   `DeviceAllow=/dev/nvidiaN`). The broker restricts placement and explicit `-g`

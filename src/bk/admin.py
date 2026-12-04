@@ -66,6 +66,9 @@ from .config import (
     validate_gpu_list,
     validate_gpu_priority,
     validate_booking_blackouts,
+    validate_monitor_timing,
+    DEFAULT_MONITOR_INTERVAL_SECONDS,
+    DEFAULT_MONITOR_ROLLUP_SECONDS,
 )
 from .fileio import fsync_directory, open_existing_regular
 from .gpu import detect_gpu_count, snapshot
@@ -301,6 +304,12 @@ class AdminGpuPolicyPlan:
     current_booking_blackouts: tuple[tuple[str, str, str], ...] = ()
     desired_booking_blackouts: tuple[tuple[str, str, str], ...] = ()
     booking_blackouts_update: Optional[tuple[tuple[str, str, str], ...]] = None
+    current_monitor_interval_seconds: float = DEFAULT_MONITOR_INTERVAL_SECONDS
+    desired_monitor_interval_seconds: float = DEFAULT_MONITOR_INTERVAL_SECONDS
+    current_monitor_rollup_seconds: int = DEFAULT_MONITOR_ROLLUP_SECONDS
+    desired_monitor_rollup_seconds: int = DEFAULT_MONITOR_ROLLUP_SECONDS
+    # (interval, rollup) when the request changes the monitor cadence.
+    monitor_timing_update: Optional[tuple[object, object]] = None
 
     @property
     def changed(self) -> bool:
@@ -321,6 +330,8 @@ class AdminGpuPolicyPlan:
                 "booking_horizon_days": self.current_booking_horizon_days,
                 "max_booking_duration_hours": self.current_max_booking_duration_hours,
                 "booking_blackouts": _public_blackouts(self.current_booking_blackouts),
+                "monitor_interval_seconds": self.current_monitor_interval_seconds,
+                "monitor_rollup_seconds": self.current_monitor_rollup_seconds,
             },
             "desired": {
                 "disabled_gpus": list(self.desired_disabled_gpus),
@@ -331,6 +342,8 @@ class AdminGpuPolicyPlan:
                 "booking_horizon_days": self.desired_booking_horizon_days,
                 "max_booking_duration_hours": self.desired_max_booking_duration_hours,
                 "booking_blackouts": _public_blackouts(self.desired_booking_blackouts),
+                "monitor_interval_seconds": self.desired_monitor_interval_seconds,
+                "monitor_rollup_seconds": self.desired_monitor_rollup_seconds,
             },
             "changed": self.changed,
             "blockers": list(self.blockers),
@@ -553,6 +566,18 @@ def run_admin_cli(argv: Sequence[str]) -> int:
         "--max-booking-hours",
         type=int,
         help="maximum duration of one reservation in hours (default: 720)",
+    )
+    policy_parser.add_argument(
+        "--monitor-interval",
+        type=float,
+        metavar="SECONDS",
+        help="monitor sampling interval (default policy: 600)",
+    )
+    policy_parser.add_argument(
+        "--monitor-rollup",
+        type=int,
+        metavar="SECONDS",
+        help="monitor rollup window; an exact multiple of the interval (default: 600)",
     )
     blackouts = policy_parser.add_mutually_exclusive_group()
     blackouts.add_argument(
@@ -2110,6 +2135,8 @@ def _run_admin_gpu_policy(args: argparse.Namespace) -> int:
             args.require_shared_memory is not None,
             args.booking_horizon_days is not None,
             args.max_booking_hours is not None,
+            args.monitor_interval is not None,
+            args.monitor_rollup is not None,
             args.blackout is not None,
             args.clear_blackouts,
         )
@@ -2162,6 +2189,8 @@ def _run_admin_gpu_policy(args: argparse.Namespace) -> int:
         booking_horizon_days=args.booking_horizon_days,
         max_booking_duration_hours=args.max_booking_hours,
         booking_blackouts=blackout_value,
+        monitor_interval_seconds=args.monitor_interval,
+        monitor_rollup_seconds=args.monitor_rollup,
     )
     status = (
         "blocked" if plan.blockers else ("planned" if plan.changed else "unchanged")
@@ -2230,6 +2259,13 @@ def _print_gpu_policy_plan(plan: AdminGpuPolicyPlan) -> None:
         "  maximum duration:  "
         f"{plan.current_max_booking_duration_hours}h -> "
         f"{plan.desired_max_booking_duration_hours}h"
+    )
+    print(
+        "  monitor cadence:   "
+        f"{plan.current_monitor_interval_seconds:g}s sample / "
+        f"{plan.current_monitor_rollup_seconds}s rollup -> "
+        f"{plan.desired_monitor_interval_seconds:g}s / "
+        f"{plan.desired_monitor_rollup_seconds}s"
     )
     print(
         "  blackout windows:  "
@@ -2864,6 +2900,8 @@ def inspect_admin_gpu_policy(
     booking_horizon_days: Optional[int] = None,
     max_booking_duration_hours: Optional[int] = None,
     booking_blackouts: object = None,
+    monitor_interval_seconds: Optional[float] = None,
+    monitor_rollup_seconds: Optional[int] = None,
     expected_owner: int = 0,
 ) -> AdminGpuPolicyPlan:
     config_file = _absolute_path(config_file)
@@ -2932,6 +2970,26 @@ def inspect_admin_gpu_policy(
         else max_booking_duration_hours
     )
     try:
+        current_monitor_interval, current_monitor_rollup = validate_monitor_timing(
+            document.get("monitor_interval_seconds", DEFAULT_MONITOR_INTERVAL_SECONDS),
+            document.get("monitor_rollup_seconds", DEFAULT_MONITOR_ROLLUP_SECONDS),
+        )
+        monitor_update = None
+        desired_monitor_interval = current_monitor_interval
+        desired_monitor_rollup = current_monitor_rollup
+        if monitor_interval_seconds is not None or monitor_rollup_seconds is not None:
+            # An omitted half keeps its current value; the pair is validated together.
+            monitor_update = (
+                current_monitor_interval
+                if monitor_interval_seconds is None
+                else monitor_interval_seconds,
+                current_monitor_rollup
+                if monitor_rollup_seconds is None
+                else monitor_rollup_seconds,
+            )
+            desired_monitor_interval, desired_monitor_rollup = validate_monitor_timing(
+                *monitor_update
+            )
         current_booking_blackouts = validate_booking_blackouts(
             document.get("booking_blackouts")
         )
@@ -2981,6 +3039,11 @@ def inspect_admin_gpu_policy(
         desired_document["max_booking_duration_hours"] = (
             desired_max_booking_duration_hours
         )
+    if monitor_update is not None:
+        desired_document["monitor_interval_seconds"] = _config_number(
+            desired_monitor_interval
+        )
+        desired_document["monitor_rollup_seconds"] = desired_monitor_rollup
     if booking_blackouts is not None:
         if desired_booking_blackouts:
             desired_document["booking_blackouts"] = _public_blackouts(
@@ -3040,10 +3103,20 @@ def inspect_admin_gpu_policy(
         booking_blackouts_update=(
             desired_booking_blackouts if booking_blackouts is not None else None
         ),
+        current_monitor_interval_seconds=current_monitor_interval,
+        desired_monitor_interval_seconds=desired_monitor_interval,
+        current_monitor_rollup_seconds=current_monitor_rollup,
+        desired_monitor_rollup_seconds=desired_monitor_rollup,
+        monitor_timing_update=monitor_update,
         current_document=document,
         desired_document=desired_document,
         blockers=tuple(blockers),
     )
+
+
+def _config_number(value: float) -> float | int:
+    """Write a whole number of seconds as an integer in the JSON config."""
+    return int(value) if float(value).is_integer() else value
 
 
 def apply_admin_gpu_policy(
@@ -3064,6 +3137,12 @@ def apply_admin_gpu_policy(
         booking_horizon_days=plan.booking_horizon_days_update,
         max_booking_duration_hours=plan.max_booking_duration_hours_update,
         booking_blackouts=plan.booking_blackouts_update,
+        monitor_interval_seconds=(
+            plan.monitor_timing_update[0] if plan.monitor_timing_update else None
+        ),
+        monitor_rollup_seconds=(
+            plan.monitor_timing_update[1] if plan.monitor_timing_update else None
+        ),
         expected_owner=expected_owner,
     )
     if fresh.current_document != plan.current_document:
@@ -3153,6 +3232,11 @@ def apply_admin_gpu_policy(
                             if fresh.booking_blackouts_update is not None
                             else []
                         ),
+                        *(
+                            ["monitor_interval_seconds", "monitor_rollup_seconds"]
+                            if fresh.monitor_timing_update is not None
+                            else []
+                        ),
                     ],
                     "from_sha256": _sha256(config_payload),
                     "to_sha256": _sha256(desired_payload),
@@ -3209,6 +3293,8 @@ def apply_admin_gpu_policy(
         "require_shared_memory": fresh.desired_require_shared_memory,
         "booking_horizon_days": fresh.desired_booking_horizon_days,
         "booking_blackouts": _public_blackouts(fresh.desired_booking_blackouts),
+        "monitor_interval_seconds": fresh.desired_monitor_interval_seconds,
+        "monitor_rollup_seconds": fresh.desired_monitor_rollup_seconds,
     }
 
 

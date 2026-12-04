@@ -228,6 +228,19 @@ class BrokerBookingTests(unittest.TestCase):
         result = add_booking(self.store, self.config, self.request(RESTRICTED_UID, preferred_gpus=[3]))
         self.assertEqual(result.reservation["gpus"], [3])
 
+    def test_replay_and_retry_ignore_other_users_bookings_outside_the_allowlist(self):
+        from bk.scheduler import find_applied_create
+
+        add_booking(self.store, self.config, self.request(OPEN_UID, preferred_gpus=[0]))
+        add_booking(self.store, self.config, self.request(OPEN_UID + 1, preferred_gpus=[1]))
+        request = self.request(RESTRICTED_UID, op_id="retry-1", preferred_gpus=[2])
+        self.assertIsNone(find_applied_create(self.store.load(), self.config, request))
+        created = add_booking(self.store, self.config, request)
+        replay = find_applied_create(self.store.load(), self.config, request)
+        self.assertEqual(replay.reservation["id"], created.reservation["id"])
+        again = add_booking(self.store, self.config, request)
+        self.assertFalse(again.created)
+
     def test_unrestricted_user_is_unaffected(self):
         result = add_booking(self.store, self.config, self.request(OPEN_UID, preferred_gpus=[0]))
         self.assertEqual(result.reservation["gpus"], [0])

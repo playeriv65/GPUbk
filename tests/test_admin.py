@@ -1957,6 +1957,101 @@ class AdminInitTests(unittest.TestCase):
                 (plan.config_file.parent / "config-update.json").exists()
             )
 
+    def test_gpu_policy_updates_monitor_cadence_through_the_manifest_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.prepare_parents(root)
+            plan = self.plan(root)
+            apply_admin_init(plan, require_root=False)
+
+            policy = inspect_admin_gpu_policy(
+                plan.config_file,
+                monitor_interval_seconds=60,
+                expected_owner=os.geteuid(),
+            )
+            # The omitted rollup keeps its current value (600), a multiple of 60.
+            self.assertEqual(policy.desired_monitor_rollup_seconds, 600)
+            result = apply_admin_gpu_policy(policy, require_root=False)
+
+            after = json.loads(plan.config_file.read_text(encoding="utf-8"))
+            manifest = json.loads(
+                (plan.config_file.parent / "install.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(after["monitor_interval_seconds"], 60)
+            self.assertEqual(after["monitor_rollup_seconds"], 600)
+            self.assertEqual(result["monitor_interval_seconds"], 60)
+            self.assertEqual(
+                manifest["config_sha256"],
+                admin_module._sha256(plan.config_file.read_bytes()),
+            )
+            self.assertIn(
+                "monitor_interval_seconds", manifest["config_updates"][0]["fields"]
+            )
+            self.assertIn(
+                "monitor_rollup_seconds", manifest["config_updates"][0]["fields"]
+            )
+            unchanged = inspect_admin_gpu_policy(
+                plan.config_file,
+                monitor_interval_seconds=60,
+                monitor_rollup_seconds=600,
+                expected_owner=os.geteuid(),
+            )
+            self.assertFalse(unchanged.changed)
+
+    def test_gpu_policy_rejects_invalid_monitor_cadence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.prepare_parents(root)
+            plan = self.plan(root)
+            apply_admin_init(plan, require_root=False)
+            for interval, rollup, message in (
+                (None, 30, "rollup_seconds must be >="),
+                (70, None, "integer multiple"),
+                (30, 100, "integer multiple"),
+                (0, None, "monitor_interval_seconds must be >="),
+            ):
+                with self.subTest(interval=interval, rollup=rollup):
+                    with self.assertRaisesRegex(BookingError, message):
+                        inspect_admin_gpu_policy(
+                            plan.config_file,
+                            monitor_interval_seconds=interval,
+                            monitor_rollup_seconds=rollup,
+                            expected_owner=os.geteuid(),
+                        )
+
+    def test_gpu_policy_cli_passes_monitor_cadence(self):
+        policy = admin_module.AdminGpuPolicyPlan(
+            config_file=Path("/etc/gpubk/config.json"),
+            data_dir=Path("/var/lib/gpubk"),
+            broker_socket=Path("/run/gpubk/broker.sock"),
+            service=AdminIdentity(1003, "admin", 1003),
+            current_disabled_gpus=(),
+            desired_disabled_gpus=(),
+            current_gpu_priority=(),
+            desired_gpu_priority=(),
+            current_require_shared_memory=False,
+            desired_require_shared_memory=False,
+            require_shared_memory_update=None,
+            current_document={},
+            desired_document={"monitor_interval_seconds": 60},
+            blockers=(),
+            desired_monitor_interval_seconds=60.0,
+        )
+        output = StringIO()
+        with mock.patch(
+            "bk.admin.inspect_admin_gpu_policy", return_value=policy
+        ) as inspect_policy, redirect_stdout(output):
+            status = run_admin_cli(
+                ["gpu-policy", "--monitor-interval", "60", "--monitor-rollup", "600",
+                 "--dry-run", "--json"]
+            )
+        self.assertEqual(status, 0)
+        self.assertEqual(inspect_policy.call_args.kwargs["monitor_interval_seconds"], 60.0)
+        self.assertEqual(inspect_policy.call_args.kwargs["monitor_rollup_seconds"], 600)
+        self.assertEqual(
+            json.loads(output.getvalue())["desired"]["monitor_interval_seconds"], 60.0
+        )
+
     def test_gpu_policy_update_requires_stopped_broker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
