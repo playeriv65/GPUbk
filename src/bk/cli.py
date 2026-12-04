@@ -5089,15 +5089,16 @@ def _status_command(
         now = utc_now()
         # Show the last two hours too, so running bookings keep their start.
         chart_start = start - timedelta(hours=2) if args.start == "now" else start
+        active = list_active(store.load(), now)
         try:
-            unbooked = load_current_unbooked(config, now)
+            unbooked = load_current_unbooked(config, now, active)
         except Exception as exc:  # unreadable usage data must not fail the chart
             print(f"warning: unbooked GPU use not drawn: {exc}", file=sys.stderr)
             unbooked = []
         print(
             render_gantt(
                 Path(args.png),
-                list_active(store.load(), now),
+                active,
                 gpus if gpus is not None else list(range(config.gpu_count)),
                 short_model_labels(cached_device_names(config, now)),
                 chart_start,

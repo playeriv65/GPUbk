@@ -15,6 +15,7 @@ from bk.gantt import (
     MAX_NAMES_BYTES,
     UnbookedUse,
     bar_text,
+    current_holders,
     current_unbooked,
     draw_gantt,
     load_current_unbooked,
@@ -55,8 +56,10 @@ def sample(gpu, minute, user="carol01", status="unreserved"):
 
 
 class CurrentUnbookedTests(unittest.TestCase):
-    def build(self, samples, sampled_minute=30):
-        return current_unbooked(samples, T0 + timedelta(minutes=sampled_minute, seconds=40))
+    def build(self, samples, holders=(), sampled_minute=30):
+        return current_unbooked(
+            samples, T0 + timedelta(minutes=sampled_minute, seconds=40), holders
+        )
 
     def test_only_latest_window_counts(self):
         samples = [sample(4, 0), sample(4, 28), sample(5, 29), sample(6, 29, user="x")]
@@ -65,27 +68,31 @@ class CurrentUnbookedTests(unittest.TestCase):
             self.build(samples), [UnbookedUse(5, "carol01"), UnbookedUse(6, "x")]
         )
 
-    def test_process_covered_by_a_booking_later_is_not_current(self):
-        samples = [sample(0, 5), sample(0, 29, status="ok")]
-        self.assertEqual(self.build(samples), [])
+    def test_booking_made_after_the_sample_clears_the_user(self):
+        # The sample still says unreserved; the ledger now has her booking on GPU 2.
+        samples = [sample(2, 29)]
+        self.assertEqual(self.build(samples, holders={(2, "carol01")}), [])
 
-    def test_booked_and_unbooked_in_one_window_is_booked(self):
-        samples = [sample(0, 29), sample(0, 29, status="ok")]
-        self.assertEqual(self.build(samples), [])
+    def test_booking_on_another_gpu_does_not_count(self):
+        samples = [sample(4, 29, status="ok")]
+        self.assertEqual(self.build(samples, holders={(5, "carol01")}), [UnbookedUse(4, "carol01")])
 
-    def test_wrong_gpu_counts_and_users_stay_separate(self):
-        samples = [
-            sample(4, 29, status="wrong-gpu"),
-            sample(4, 29, user="x"),
-            sample(4, 29, user="y", status="ok"),
-        ]
+    def test_users_stay_separate(self):
+        samples = [sample(4, 29, status="wrong-gpu"), sample(4, 29, user="x"), sample(4, 29, user="y")]
         self.assertEqual(
-            self.build(samples), [UnbookedUse(4, "carol01"), UnbookedUse(4, "x")]
+            self.build(samples, holders={(4, "y")}),
+            [UnbookedUse(4, "carol01"), UnbookedUse(4, "x")],
         )
 
     def test_stale_samples_and_empty_are_not_current(self):
         self.assertEqual(self.build([sample(4, 10)]), [])
         self.assertEqual(self.build([]), [])
+
+    def test_current_holders_only_cover_now(self):
+        now = datetime.now(timezone.utc)
+        future = dict(reservation("x"), start_at=(now + timedelta(hours=1)).isoformat(),
+                      end_at=(now + timedelta(hours=2)).isoformat())
+        self.assertEqual(current_holders([reservation(), future], now), {(0, "bob01")})
 
 
 class GanttNamesTests(unittest.TestCase):
@@ -206,7 +213,7 @@ class GanttNamesTests(unittest.TestCase):
         with mock.patch("bk.usage_api.UsageQueryService") as service:
             service.return_value.samples.return_value = payload
             with self.assertRaisesRegex(ValueError, "stale"):
-                load_current_unbooked(mock.Mock(), now)
+                load_current_unbooked(mock.Mock(), now, [])
 
     def test_cli_stale_sample_warns_and_leaves_column_empty(self):
         from bk.cli import main as cli_main

@@ -75,15 +75,18 @@ def bar_text(reservation: Mapping[str, object], names: Mapping[str, str]) -> str
 def current_unbooked(
     samples: Iterable[Mapping[str, object]],
     sampled_at: datetime,
+    holders: Iterable[tuple[int, str]],
     max_lag_seconds: float = MAX_SAMPLE_LAG_SECONDS,
 ) -> list[UnbookedUse]:
-    """Users unbooked on a GPU in the latest per-minute usage sample window.
+    """Users running on a GPU in the latest per-minute usage sample with no booking there now.
 
     ``samples`` are usage-sample records (``window_start``/``window_end``, ``gpu``,
-    ``username``, ``status``); ``sampled_at`` is the monitor's last sample time. Only the
-    newest window counts, and only when it ends within ``max_lag_seconds`` of
-    ``sampled_at`` (an older one means nothing ran since). A user is unbooked on a GPU
-    when that window has an ``unreserved`` or ``wrong-gpu`` record and no ``ok`` record.
+    ``username``, ``status``); ``sampled_at`` is the monitor's last sample time;
+    ``holders`` are the (GPU, user name) pairs of reservations active now. Only the newest
+    window counts, and only when it ends within ``max_lag_seconds`` of ``sampled_at`` (an
+    older one means nothing ran since). Whether a user is booked is decided from
+    ``holders``, not from the sample's stored status, so a booking made after the sample
+    clears the user at once.
     """
     records = [
         (parse_iso(str(item["window_end"])), item)
@@ -96,17 +99,28 @@ def current_unbooked(
     newest = max(end for end, _ in records)
     if (sampled_at - newest).total_seconds() > max_lag_seconds:
         return []
-    booked: set[tuple[int, str]] = set()
-    unbooked: set[tuple[int, str]] = set()
-    for end, item in records:
-        if end != newest:
-            continue
-        key = (int(item["gpu"]), str(item.get("username") or item.get("uid") or "?"))
-        (booked if item["status"] == "ok" else unbooked).add(key)
-    return [UnbookedUse(*key) for key in sorted(unbooked - booked)]
+    booked = set(holders)
+    running = {
+        (int(item["gpu"]), str(item.get("username") or item.get("uid") or "?"))
+        for end, item in records
+        if end == newest
+    }
+    return [UnbookedUse(*key) for key in sorted(running - booked)]
 
 
-def load_current_unbooked(config: "Config", now: datetime) -> list[UnbookedUse]:
+def current_holders(reservations: Iterable[Mapping[str, object]], now: datetime) -> set[tuple[int, str]]:
+    """(GPU, user name) pairs of reservations that cover ``now``."""
+    return {
+        (int(gpu), str(item.get("username") or "?"))
+        for item in reservations
+        if parse_iso(str(item["start_at"])) <= now < parse_iso(str(item["end_at"]))
+        for gpu in item.get("gpus") or ()
+    }
+
+
+def load_current_unbooked(
+    config: "Config", now: datetime, reservations: Iterable[Mapping[str, object]]
+) -> list[UnbookedUse]:
     """Read the monitor's recent per-minute usage samples (all users) for current unbooked use."""
     from .usage_api import UsageQueryService
 
@@ -119,7 +133,9 @@ def load_current_unbooked(config: "Config", now: datetime) -> list[UnbookedUse]:
     collector = payload["collector"]
     if not collector.get("fresh"):
         raise ValueError(f"monitor sample is stale ({collector.get('state', 'unknown')})")
-    return current_unbooked(payload["records"], parse_iso(collector["sampled_at"]))
+    return current_unbooked(
+        payload["records"], parse_iso(collector["sampled_at"]), current_holders(reservations, now)
+    )
 
 
 def render_gantt(
