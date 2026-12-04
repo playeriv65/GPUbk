@@ -72,6 +72,36 @@ def bar_text(reservation: Mapping[str, object], names: Mapping[str, str]) -> str
     return names.get(username, username)
 
 
+def merged_bars(
+    reservations: Iterable[Mapping[str, object]], window_start: datetime, window_end: datetime
+) -> list[tuple[int, datetime, datetime, str, str]]:
+    """(gpu, start, end, username, mode) bars clipped to the window.
+
+    Per (gpu, username, mode), intervals that touch or overlap become one bar.
+    """
+    spans: dict[tuple[int, str, str], list[tuple[datetime, datetime]]] = {}
+    for reservation in reservations:
+        start = max(parse_iso(str(reservation["start_at"])).astimezone(), window_start)
+        end = min(parse_iso(str(reservation["end_at"])).astimezone(), window_end)
+        if end <= start:
+            continue
+        username = str(reservation.get("username") or "?")
+        for gpu in reservation.get("gpus", []):  # type: ignore[attr-defined]
+            spans.setdefault((gpu, username, str(reservation.get("mode"))), []).append((start, end))
+    bars = []
+    for (gpu, username, mode), items in spans.items():
+        items.sort()
+        cur_start, cur_end = items[0]
+        for start, end in items[1:]:
+            if start <= cur_end:
+                cur_end = max(cur_end, end)
+            else:
+                bars.append((gpu, cur_start, cur_end, username, mode))
+                cur_start, cur_end = start, end
+        bars.append((gpu, cur_start, cur_end, username, mode))
+    return bars
+
+
 def current_unbooked(
     samples: Iterable[Mapping[str, object]],
     sampled_at: datetime,
@@ -263,23 +293,16 @@ def draw_gantt(
 
     # Booking bars, full row height.
     bar_labels: list[tuple[float, float, int, str]] = []
-    for reservation in reservations:
-        bar_start = max(parse_iso(reservation["start_at"]).astimezone(), local_start)
-        bar_end = min(parse_iso(reservation["end_at"]).astimezone(), end)
-        if bar_end <= bar_start:
+    for gpu, bar_start, bar_end, username, mode in merged_bars(reservations, local_start, end):
+        if gpu not in rows:
             continue
-        owner = bar_text(reservation, names)
-        color = MODE_COLORS.get(str(reservation.get("mode")), "#888888")
-        for gpu in reservation.get("gpus", []):
-            if gpu not in rows:
-                continue
-            left = mdates.date2num(bar_start)
-            span = mdates.date2num(bar_end) - left
-            axes.barh(
-                rows[gpu], span, left=left, height=ROW_HEIGHT, color=color,
-                edgecolor="white", linewidth=1,
-            )
-            bar_labels.append((left, span, rows[gpu], owner))
+        left = mdates.date2num(bar_start)
+        span = mdates.date2num(bar_end) - left
+        axes.barh(
+            rows[gpu], span, left=left, height=ROW_HEIGHT,
+            color=MODE_COLORS.get(mode, "#888888"), edgecolor="white", linewidth=1,
+        )
+        bar_labels.append((left, span, rows[gpu], names.get(username, username)))
     axes.axvline(mdates.date2num(now.astimezone()), color="#d43c3c", linewidth=1.5)
 
     # Row text, all on the exact row centre.

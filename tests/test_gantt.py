@@ -20,6 +20,7 @@ from bk.gantt import (
     draw_gantt,
     load_current_unbooked,
     load_display_names,
+    merged_bars,
     render_gantt,
     row_labels,
 )
@@ -53,6 +54,39 @@ def sample(gpu, minute, user="carol01", status="unreserved"):
         "window_start": stamp(minute),
         "window_end": stamp(minute + 1),
     }
+
+
+class MergedBarsTests(unittest.TestCase):
+    def booking(self, user, start_h, end_h, gpus=(0,), mode="exclusive"):
+        return {
+            "username": user, "mode": mode, "gpus": list(gpus),
+            "start_at": (T0 + timedelta(hours=start_h)).isoformat(),
+            "end_at": (T0 + timedelta(hours=end_h)).isoformat(),
+        }
+
+    def merge(self, *reservations):
+        return merged_bars(reservations, T0 - timedelta(hours=1), T0 + timedelta(hours=24))
+
+    def test_touching_same_owner_and_mode_is_one_bar(self):
+        bars = self.merge(self.booking("alice", 0, 2, (3,)), self.booking("alice", 2, 4, (1, 3)))
+        by_gpu = {bar[0]: bar for bar in bars}
+        self.assertEqual(len(bars), 2)
+        self.assertEqual((by_gpu[3][1], by_gpu[3][2]), (T0.astimezone(), (T0 + timedelta(hours=4)).astimezone()))
+        self.assertEqual(by_gpu[1][2] - by_gpu[1][1], timedelta(hours=2))
+
+    def test_overlap_is_one_bar(self):
+        self.assertEqual(len(self.merge(self.booking("alice", 0, 3), self.booking("alice", 1, 2))), 1)
+
+    def test_gap_stays_two_bars(self):
+        self.assertEqual(len(self.merge(self.booking("alice", 0, 1), self.booking("alice", 2, 3))), 2)
+
+    def test_different_owner_stays_two_bars(self):
+        self.assertEqual(len(self.merge(self.booking("gbkt1", 0, 2), self.booking("gbkt2", 2, 4))), 2)
+
+    def test_different_mode_stays_two_bars(self):
+        self.assertEqual(
+            len(self.merge(self.booking("alice", 0, 2), self.booking("alice", 2, 4, mode="shared"))), 2
+        )
 
 
 class CurrentUnbookedTests(unittest.TestCase):
