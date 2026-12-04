@@ -5014,6 +5014,11 @@ def _status_command(
     if timeline_only:
         parser.add_argument("window_arg", nargs="?", help="display span shorthand, e.g. 8h")
         parser.add_argument("--png", help="write a Gantt chart image to this path instead")
+        parser.add_argument(
+            "--names",
+            help="with --png: JSON object mapping Linux user name to the name shown on bars "
+            "(default: the user name; booking labels are never shown)",
+        )
     parser.add_argument(
         "-f",
         "--from",
@@ -5033,6 +5038,8 @@ def _status_command(
         parser.add_argument("-t", "--timeline", action="store_true", help="append the configurable timeline")
         parser.add_argument("-v", "--verbose", action="store_true", help="show processes and all reservations")
     args = parser.parse_args(argv)
+    if timeline_only and args.names and not args.png:
+        parser.error("--names requires --png")
 
     window_raw = (
         args.window
@@ -5065,8 +5072,9 @@ def _status_command(
             raise ValueError(f"GPU IDs must be between 0 and {config.gpu_count - 1}")
 
     if timeline_only and args.png:
-        from .gantt import render_gantt
+        from .gantt import load_display_names, render_gantt
 
+        names = load_display_names(Path(args.names)) if args.names else {}
         now = utc_now()
         print(
             render_gantt(
@@ -5078,6 +5086,7 @@ def _status_command(
                 start - timedelta(hours=2) if args.start == "now" else start,
                 window_seconds,
                 now,
+                names=names,
             )
         )
     elif timeline_only:

@@ -4,6 +4,11 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- `bk tl --png` labels bars with the booking owner's Linux user name and never
+  with the booking label, which coding agents often fill with project names.
+  `--names PATH` (only with `--png`) reads a JSON object mapping user name to
+  display name (non-empty strings, at most 64 KiB); unmapped users keep their
+  user name.
 - Per-user agent booking mode: `bk agent booking [manual|auto]` (default
   `manual`, `--json`) stores whether coding agents may book GPUs on their own in
   the caller's `$XDG_CONFIG_HOME/gpubk/agent.json`. `bk agent context` and the

@@ -185,9 +185,15 @@ bk tl                              # 从当前预约时间片显示未来 2 小�
 bk tl 8h --step 15m --gpu 0,1
 bk tl --from 20:00 --window 1d --step auto
 bk tl --from "2026-07-12T09:00:00+08:00" --window 4h
+bk tl 8h --png chart.png           # 甘特图图片（需要 gpubk[chart]）
+bk tl 2d --png chart.png --names names.json   # 条上显示名字映射
 bk slots 2 1h --mem 12g            # 只读查找多个可预约方案
 bk slots x 1 30m --limit 3
 ```
+
+`--png` 的条上显示预约所有者的 Linux 用户名，从不显示预约标签。`--names names.json`
+（只能与 `--png` 同用）把用户名映射为显示名，例如 `{"gong0098": "Haoyu"}`；
+不在文件中的用户仍显示用户名。文件必须是非空字符串组成的 JSON 对象，不超过 64 KiB。
 
 时间轴使用固定宽度单元：`··` 表示空闲；`M1`-`M9` 表示该时间片的 shared
 总占用，并且其中包含自己的预约；`S1`-`S9` 表示仅由他人占用的 shared 总容量；

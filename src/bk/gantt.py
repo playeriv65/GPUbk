@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Mapping, Optional, Sequence
@@ -11,6 +12,35 @@ from .timeparse import parse_iso
 MODE_COLORS = {"exclusive": "#3b6fd8", "shared": "#3aa76d"}
 ROW_HEIGHT = 0.8
 FONT_SIZE = 22
+MAX_NAMES_BYTES = 64 * 1024
+
+
+def load_display_names(path: Path) -> dict[str, str]:
+    """Read a JSON object mapping Linux user name to the name shown on the chart."""
+    target = Path(path)
+    try:
+        with target.open("rb") as stream:
+            raw = stream.read(MAX_NAMES_BYTES + 1)
+    except OSError as exc:
+        raise ValueError(f"cannot read --names file {target}: {exc.strerror or exc}") from exc
+    if len(raw) > MAX_NAMES_BYTES:
+        raise ValueError(f"--names file exceeds {MAX_NAMES_BYTES} bytes: {target}")
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"--names file is not valid JSON: {target}: {exc}") from exc
+    if not isinstance(document, dict):
+        raise ValueError(f"--names file must be a JSON object of user name to display name: {target}")
+    for user, display in document.items():
+        if not isinstance(display, str) or not display.strip():
+            raise ValueError(f"--names entry for {user!r} must be a non-empty string: {target}")
+    return {user: display.strip() for user, display in document.items()}
+
+
+def bar_text(reservation: Mapping[str, object], names: Mapping[str, str]) -> str:
+    """Owner shown on a bar; the booking label is never used."""
+    username = str(reservation.get("username") or "?")
+    return names.get(username, username)
 
 
 def render_gantt(
@@ -22,8 +52,12 @@ def render_gantt(
     window_seconds: int,
     now: datetime,
     title: Optional[str] = None,
+    names: Optional[Mapping[str, str]] = None,
 ) -> Path:
-    """Draw one row per GPU and one bar per reservation overlapping the window."""
+    """Draw one row per GPU and one bar per reservation overlapping the window.
+
+    Bars are labelled by the owner's user name, or ``names[user name]`` when given.
+    """
     try:
         import matplotlib
 
@@ -45,7 +79,7 @@ def render_gantt(
         bar_end = min(parse_iso(reservation["end_at"]).astimezone(), end)
         if bar_end <= bar_start:
             continue
-        owner = str(reservation.get("label") or reservation.get("username", "?"))
+        owner = bar_text(reservation, names or {})
         color = MODE_COLORS.get(str(reservation.get("mode")), "#888888")
         for gpu in reservation.get("gpus", []):
             if gpu not in rows:

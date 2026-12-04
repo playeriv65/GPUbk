@@ -210,9 +210,16 @@ bk tl                              # current booking interval, next 2 hours
 bk tl 8h --step 15m --gpu 0,1
 bk tl --from 20:00 --window 1d --step auto
 bk tl --from "2026-07-12T09:00:00+08:00" --window 4h
+bk tl 8h --png chart.png           # Gantt chart image (needs gpubk[chart])
+bk tl 2d --png chart.png --names names.json   # show display names on bars
 bk slots 2 1h --mem 12g            # read-only placement alternatives
 bk slots x 1 30m --limit 3
 ```
+
+`--png` bars show the Linux user name of the booking's owner, never the booking
+label. `--names names.json` (valid only with `--png`) maps user names to display
+names, for example `{"gong0098": "Haoyu"}`; users not in the file keep their
+user name. The file must be a JSON object of non-empty strings, at most 64 KiB.
 
 Timeline cells have fixed width: `··` is free; `M1`-`M9` is total shared
 capacity used in a slice that includes one of your bookings; `S1`-`S9` is total
