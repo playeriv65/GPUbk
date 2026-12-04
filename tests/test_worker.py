@@ -20,6 +20,7 @@ from bk.job_recovery import RecoverySummary
 from bk.joblogs import MIB, job_log_paths, read_job_log_tail
 from bk.models import Actor, BookingError, BookingRequest
 from bk.policy import DaemonPolicyError
+from gpu_isolation import EMPTY_ACCESS_ROOTS
 from bk.scheduler import add_booking, cancel_booking
 from bk.storage import LedgerStore
 from bk.timeparse import utc_now
@@ -56,6 +57,7 @@ class ScheduledJobTests(unittest.TestCase):
             worker_poll_seconds=0.1,
             worker_claim_timeout_seconds=1,
             worker_live_guard=False,
+            gpu_access_roots=EMPTY_ACCESS_ROOTS,
         )
         self.store = LedgerStore(self.data_dir)
         self.actor = Actor(os.getuid(), "current")

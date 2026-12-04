@@ -4,6 +4,18 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- Per-user GPU allowlist read from the administrators' systemd drop-ins
+  (`user-<UID>.slice.d/*.conf`, `DevicePolicy=closed|strict` plus
+  `DeviceAllow=/dev/nvidiaN`). The broker restricts placement and explicit `-g`
+  to the allowed GPUs; `bk g`, `bk agent context` and `bk doctor` show the set.
+  Users without such a drop-in are unaffected.
+- `bk run` and the scheduled-job worker export the GPU UUID resolved from
+  `/proc/driver/nvidia/gpus/*/information` before any NVML snapshot, and never
+  a bare index when a UUID is obtainable. Inside a restricted slice NVML
+  renumbers GPUs from 0, which made an index fallback or an NVML lookup wrong.
+- The `nvidia-smi` agent notice no longer describes a booking-enforced server:
+  "GPUs on this server are shared by booking with `bk`".
+
 - `bk --as USER cancel` no longer tries to clean up that user's private job
   specs, so the owner no longer sees a spurious cleanup warning.
 - `bk st` keeps the product name in the Model column ("PRO 6000 Server" and

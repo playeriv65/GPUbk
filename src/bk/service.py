@@ -12,6 +12,7 @@ from .advisor import GpuAdvice, build_gpu_advice
 from .allocator import AllocatorDecision, apply_external_allocator
 from .collector_status import monitor_sample_summary
 from .config import Config
+from .gpu_access import config_for_uid, gpu_allowance, require_gpus_allowed
 from .gpu_model import apply_model_filter
 from .granularity import floor_to_slot, is_slot_aligned, slot_phrase
 from .ledger_schema import MAX_EDIT_OPERATIONS_PER_RESERVATION
@@ -121,6 +122,8 @@ def submit_booking(
     host_memory_mb: Optional[int] = None,
     label: Optional[str] = None,
 ) -> BookingSubmission:
+    require_gpus_allowed(config, actor.uid, preferred_gpus, count)
+    config = config_for_uid(config, actor.uid)
     mode = resolve_booking_mode(config, mode, share_units)
     generated_at = utc_now()
     excluded_gpus = apply_model_filter(
@@ -315,6 +318,8 @@ def submit_edit(
     host_cpus: Optional[int] = None,
     host_memory_mb: Optional[int] = None,
 ) -> BookingSubmission:
+    require_gpus_allowed(config, actor.uid, preferred_gpus, count)
+    config = config_for_uid(config, actor.uid)
     generated_at = utc_now()
     ledger = store.load()
     validate_ledger_policy(ledger, config)
@@ -618,6 +623,8 @@ def build_agent_context(
     advice: Optional[GpuAdvice] = None,
 ) -> dict:
     generated_at = at or utc_now()
+    allowance = gpu_allowance(config, actor.uid)
+    config = config_for_uid(config, actor.uid)
     ledger = store.load()
     validate_ledger_policy(ledger, config)
     active = list_active(ledger, generated_at)
@@ -651,6 +658,16 @@ def build_agent_context(
             "gpu_count": config.gpu_count,
             "enabled_gpus": list(config.enabled_gpus),
             "disabled_gpus": list(config.disabled_gpus),
+            "account_gpu_allowlist": (
+                None
+                if allowance is None
+                else {
+                    "allowed_gpus": list(allowance.allowed),
+                    "source": "systemd user slice DeviceAllow",
+                    "files": list(allowance.sources),
+                    "note": allowance.note,
+                }
+            ),
             "gpu_priority": {
                 str(gpu): priority for gpu, priority in config.gpu_priority
             },
@@ -735,6 +752,8 @@ def recommend_booking(
     host_cpus: Optional[int] = None,
     host_memory_mb: Optional[int] = None,
 ) -> dict:
+    require_gpus_allowed(config, actor.uid, preferred_gpus, count)
+    config = config_for_uid(config, actor.uid)
     mode = resolve_booking_mode(config, mode, share_units)
     budget = normalize_host_budget(config, host_cpus, host_memory_mb)
     requested_exclusions = excluded_gpus

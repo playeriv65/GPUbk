@@ -8,7 +8,7 @@ from importlib import resources
 from pathlib import Path
 
 
-NOTICE = "GPUBK: on this server GPUs are used through bookings"
+NOTICE = "GPUBK: GPUs on this server are shared by booking with"
 AGENT_VARIABLES = ("CLAUDECODE", "CODEX_THREAD_ID")
 
 

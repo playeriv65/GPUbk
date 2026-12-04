@@ -7,10 +7,10 @@ from typing import Sequence, Tuple
 from .config import Config
 from .gpu import (
     GpuSnapshot,
-    cuda_visible_device_tokens,
     has_process_telemetry,
     has_stable_device_identifier,
 )
+from .gpu_access import launch_device_tokens
 from .models import MODE_EXCLUSIVE
 from .sharing import inferred_share_memory_mb, reservation_share_units
 from .timeparse import utc_now
@@ -137,7 +137,7 @@ def assess_job_launch(
 
     return LaunchGuardDecision(
         True,
-        cuda_visible_devices=cuda_visible_device_tokens(selected_gpus, snapshots),
+        cuda_visible_devices=launch_device_tokens(config, selected_gpus, snapshots),
     )
 
 

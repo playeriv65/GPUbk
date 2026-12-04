@@ -113,6 +113,19 @@ bk 1 1h --at "tomorrow 09:00"   # local wall-clock time
 bk 1 1h --start "$(date -d 'tomorrow 20:00' --iso-8601=seconds)"  # exact ISO time
 ```
 
+Administrators can restrict a Linux user to certain GPUs with a systemd drop-in
+for that user's slice (`/etc/systemd/system/user-<UID>.slice.d/*.conf` with
+`DevicePolicy=closed` and `DeviceAllow=/dev/nvidiaN rw`; also read from
+`/run/systemd/system`, `system.control` and the template `user-.slice.d`).
+GPUBK reads those files as the single source of truth, with no separate GPUBK
+setting. The broker lets such a user book only the allowed GPUs: automatic
+placement considers nothing else, and an explicit `-g` outside the set is
+rejected with the allowed GPUs named. `bk g`, `bk agent context`
+(`policy.account_gpu_allowlist`) and `bk doctor` show the set. Device minors map
+to GPU indices through `/proc/driver/nvidia/gpus/*/information`; if that is
+unavailable the minor is taken as the index and a note says so. Users without
+such a drop-in are unaffected, and the files are re-read on every request.
+
 Save common requests as per-user presets. Presets live in the user's private
 `XDG_CONFIG_HOME` and never store a start time. Automatic presets keep placement
 dynamic; `-g` or `-e` can explicitly pin or exclude devices.
@@ -300,7 +313,10 @@ or the full `bk worker` command in a service.
 The worker sets `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER`,
 `BK_RESERVATION_ID`, and `BK_RESERVED_GPUS`. With the default live guard,
 `CUDA_VISIBLE_DEVICES` uses the stable GPU UUIDs from the exact NVML snapshot
-that passed launch validation; `BK_RESERVED_GPUS` keeps the user-facing numeric
+that passed launch validation, resolved from the physical index through
+`/proc/driver/nvidia/gpus/*/information` when that table knows the GPU (inside
+a restricted systemd slice NVML renumbers visible GPUs from 0, so an NVML index
+is not the physical one; `bk run` uses the same /proc table); `BK_RESERVED_GPUS` keeps the user-facing numeric
 GPU slots. This avoids assuming that NVML indices equal CUDA ordinals. A real
 NVML device without a valid stable identifier remains pending instead of being
 launched on a guessed device. Numeric launch tokens remain only for simulation
@@ -686,9 +702,9 @@ sudo install -m 0755 "$(/opt/gpubk/bin/python -c 'import bk, pathlib; print(path
 It runs the driver's `nvidia-smi` (the next one on `PATH`) with the same
 arguments, output and exit status. A person at a terminal sees nothing else.
 When stderr is captured, as in an agent's shell tool, or `CLAUDECODE` or
-`CODEX_THREAD_ID` is set, it first prints one line on stderr: GPUs here must be
-booked with `bk`, `bk g` shows which ones the user may use,
-and `bk skill install` teaches the agent the rest. Remove the file to undo it.
+`CODEX_THREAD_ID` is set, it first prints one line on stderr: GPUs here are shared by
+booking with `bk`, `bk g` shows which ones the user may use now, GPU use without
+a booking is reported, and `bk skill install` teaches the agent the rest. Remove the file to undo it.
 
 ## Shared Server Setup
 

@@ -103,6 +103,16 @@ bk 1 1h --at "tomorrow 09:00"  # 明天 09:00
 bk 1 1h --start "$(date -d 'tomorrow 20:00' --iso-8601=seconds)"  # 精确 ISO 时间
 ```
 
+管理员可以用 systemd drop-in 把某个 Linux 用户限制在部分 GPU 上
+（`/etc/systemd/system/user-<UID>.slice.d/*.conf`，内容为 `DevicePolicy=closed` 和
+`DeviceAllow=/dev/nvidiaN rw`；同时读取 `/run/systemd/system`、`system.control`
+以及模板 `user-.slice.d`）。GPUBK 直接以这些文件为唯一来源，没有单独的 GPUBK 配置。
+broker 只允许该用户预约被允许的 GPU：自动选卡只在其中挑选，`-g` 指定集合之外的卡会
+被拒绝并列出允许的 GPU。`bk g`、`bk agent context`（`policy.account_gpu_allowlist`）
+和 `bk doctor` 都会显示这个集合。设备 minor 通过
+`/proc/driver/nvidia/gpus/*/information` 映射为 GPU 编号；该信息不可用时把 minor 当作
+编号并给出提示。没有这类 drop-in 的用户不受影响，文件在每次请求时重新读取。
+
 常用申请可以保存为当前用户的私有预设。预设位于用户自己的 `XDG_CONFIG_HOME`，
 不会保存开始时间；默认仍按实时状态自动选卡，只有显式写入 `-g` 或 `-e` 时才固定或排除 GPU。
 
@@ -269,7 +279,9 @@ bk jr ID --accept-duplicate-risk  # 检查 uncertain 任务后再确认重试
 
 worker 会设置 `CUDA_VISIBLE_DEVICES`、`CUDA_DEVICE_ORDER`、
 `BK_RESERVATION_ID` 和 `BK_RESERVED_GPUS`。默认 live guard 会把同一轮 NVML 启动校验
-通过的稳定 GPU UUID 写入 `CUDA_VISIBLE_DEVICES`，而 `BK_RESERVED_GPUS` 继续保留用户
+通过的稳定 GPU UUID 写入 `CUDA_VISIBLE_DEVICES`（物理编号优先经
+`/proc/driver/nvidia/gpus/*/information` 解析为 UUID；受限 systemd slice 内 NVML 会把
+可见 GPU 从 0 重新编号，NVML 编号不等于物理编号，`bk run` 同样使用该表），而 `BK_RESERVED_GPUS` 继续保留用户
 看到的数字卡位，从而不假设 NVML 编号与 CUDA ordinal 一致。真实 NVML 设备若缺少合法
 稳定标识，任务会继续等待而不会猜一张卡启动；数字启动标识只保留给模拟环境和显式接受
 风险的 `worker_live_guard=false` 兼容路径。命令、工作目录和提交进程当时的 `PATH`

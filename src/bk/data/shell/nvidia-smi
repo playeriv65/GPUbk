@@ -28,7 +28,7 @@ if [ -z "$real" ]; then
 fi
 
 if [ ! -t 2 ] || [ -n "${CLAUDECODE-}${CODEX_THREAD_ID-}" ]; then
-    echo "GPUBK: on this server GPUs are used through bookings made with \`bk\`. \`bk g\` shows the GPUs you may use; use without a booking is reported, and a GPU that cannot be opened is booked by someone else (changing /dev/nvidia* permissions is not permitted). \`bk skill install --agent claude\` (or codex) adds the booking skill." >&2
+    echo "GPUBK: GPUs on this server are shared by booking with \`bk\`. \`bk g\` shows the GPUs you may use now; GPU use without a booking is reported. \`bk skill install --agent claude\` (or codex) adds the booking skill." >&2
 fi
 
 exec "$real" "$@"

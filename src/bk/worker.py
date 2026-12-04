@@ -20,6 +20,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from .config import DEFAULT_WORKER_TERMINATION_GRACE_SECONDS, Config
 from .fileio import open_existing_regular_at
 from .gpu import GpuSnapshot, snapshot
+from .gpu_access import launch_device_tokens
 from .job_recovery import active_legacy_job_count, recover_abandoned_jobs
 from .joblogs import (
     MIB,
@@ -950,7 +951,9 @@ def _start_claimed_job(
         if len(launch_devices) != len(reserved_gpus):
             if require_validated_devices:
                 raise BookingError("validated GPU launch binding is unavailable")
-            launch_devices = reserved_gpus
+            launch_devices = launch_device_tokens(
+                config, [int(item) for item in reserved_gpus], ()
+            )
         env["CUDA_VISIBLE_DEVICES"] = ",".join(launch_devices)
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
         env["BK_RESERVATION_ID"] = reservation_id

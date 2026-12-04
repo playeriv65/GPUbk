@@ -23,10 +23,10 @@ from .fileio import open_existing_regular
 from .device_identity import cached_device_names
 from .gpu import (
     UNKNOWN_DEVICE_NAME,
-    cuda_visible_device_tokens,
     device_model_name,
     snapshot,
 )
+from .gpu_access import GpuAllowance, config_for_uid, gpu_allowance, launch_device_tokens
 from .gpu_model import apply_model_filter, short_model_labels
 from .identity import current_actor
 from .joblogs import WorkerBusyError, JobLogCleanupResult, cleanup_job_logs, job_log_paths
@@ -1308,7 +1308,7 @@ def _run_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         print("example: bk run -- python train.py")
         return 0
     environment = os.environ.copy()
-    launch_devices = cuda_visible_device_tokens(gpus, snapshot(config))
+    launch_devices = launch_device_tokens(config, gpus, snapshot(config))
     environment["CUDA_VISIBLE_DEVICES"] = ",".join(launch_devices)
     environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
     environment["BK_RESERVED_GPUS"] = ",".join(map(str, gpus))
@@ -1345,6 +1345,8 @@ def _gpu_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         parser.error(f"count must be between 1 and {config.gpu_count}")
 
     actor = _current_actor()
+    allowance = gpu_allowance(config, actor.uid)
+    config = config_for_uid(config, actor.uid)
     now = utc_now()
     ledger = store.load()
     current = _current_own_reservations(ledger, actor, now)
@@ -1352,6 +1354,8 @@ def _gpu_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     advice = build_gpu_advice(config)
     snapshots = {item.index: item for item in advice.snapshots}
     colors = color_enabled(sys.stdout)
+    if allowance is not None:
+        print(style(_allowance_line(allowance), "muted", enabled=colors))
 
     if args.count is not None:
         return _print_gpu_set_recommendation(
@@ -1451,6 +1455,12 @@ def _gpu_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     else:
         print(f"book: bk 1 30m --gpu {gpu} --at \"{start.astimezone():%m-%d %H:%M}\"")
     return 0
+
+
+def _allowance_line(allowance: GpuAllowance) -> str:
+    """One line naming the GPUs the administrators' device policy lets this account use."""
+    text = f"your account may use GPU {allowance.describe()} (administrator device policy)"
+    return f"{text}; {allowance.note}" if allowance.note else text
 
 
 def _print_gpu_set_recommendation(
@@ -4278,6 +4288,7 @@ def _doctor_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         and isinstance(item.get("job"), dict)
         and "argv" in item["job"]
     ]
+    account_allowance = gpu_allowance(config, _current_actor().uid)
     probes = run_deployment_probes(config) if args.probe else []
     healthy = not issues and not storage_issues and not privacy_issues
     ready = healthy and probes_ready(probes) if args.probe else None
@@ -4295,6 +4306,15 @@ def _doctor_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         else None,
         "broker_uid": config.broker_uid,
         "configured_gpu_count": config.gpu_count,
+        "account_gpu_allowlist": (
+            None
+            if account_allowance is None
+            else {
+                "allowed_gpus": list(account_allowance.allowed),
+                "files": list(account_allowance.sources),
+                "note": account_allowance.note,
+            }
+        ),
         "booking_slot_minutes": config.slot_minutes,
         "monitor_uid": config.monitor_uid,
         "storage_gid": config.storage_gid,
@@ -4312,6 +4332,8 @@ def _doctor_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     if args.json:
         print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))
         return 0 if not args.strict or strict_ok else 2
+    if account_allowance is not None:
+        print(_allowance_line(account_allowance))
     if healthy and not probes:
         if args.require_monitor:
             print("Monitor is running with fresh, complete telemetry.")

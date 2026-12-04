@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .config import Config
+from .gpu_access import config_for_uid, require_gpus_allowed
 from .granularity import (
     DEFAULT_SLOT_MINUTES,
     ceil_to_slot,
@@ -54,6 +55,8 @@ def add_booking(
     broker_add = getattr(store, "broker_add_booking", None)
     if callable(broker_add):
         return broker_add(request)
+    require_gpus_allowed(config, request.actor.uid, request.preferred_gpus, request.count)
+    config = config_for_uid(config, request.actor.uid)
     if request.mode not in {MODE_SHARED, MODE_EXCLUSIVE}:
         raise BookingError(f"unsupported booking mode: {request.mode}")
     if request.count < 1:
@@ -247,6 +250,7 @@ def find_applied_create(
     op_id = _normalize_operation_id(request.op_id)
     if op_id is None:
         return None
+    config = config_for_uid(config, request.actor.uid)
     validate_ledger_policy(ledger, config)
     if request.mode not in {MODE_SHARED, MODE_EXCLUSIVE}:
         raise BookingError(f"unsupported booking mode: {request.mode}")
@@ -482,6 +486,8 @@ def edit_booking(
     broker_edit = getattr(store, "broker_edit_booking", None)
     if callable(broker_edit):
         return broker_edit(request)
+    allowance_config = config
+    config = config_for_uid(config, request.actor.uid)
     op_id = _normalize_operation_id(request.op_id)
     operation_signature = _edit_operation_signature(request)
 
@@ -617,6 +623,7 @@ def edit_booking(
                 else len(reservation.get("gpus", []))
             )
         )
+        require_gpus_allowed(allowance_config, request.actor.uid, preferred, count)
         _validate_gpu_scope(config, count, preferred, excluded)
 
         shadow_ledger = {

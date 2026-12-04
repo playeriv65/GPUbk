@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from bk.config import Config
+from gpu_isolation import EMPTY_ACCESS_ROOTS
 from bk.gpu import GpuProcessSnapshot, GpuSnapshot
 from bk.launch_guard import assess_job_launch
 from bk.models import MODE_EXCLUSIVE, MODE_SHARED
@@ -17,6 +18,7 @@ class JobLaunchGuardTests(unittest.TestCase):
             gpu_count=1,
             max_shared_users=2,
             shared_memory_reserve_mb=512,
+            gpu_access_roots=EMPTY_ACCESS_ROOTS,
         )
 
     def reservation(

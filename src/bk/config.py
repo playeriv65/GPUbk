@@ -144,6 +144,22 @@ CONFIG_FILE_KEYS = frozenset(
 
 
 @dataclass(frozen=True)
+class GpuAccessRoots:
+    """Filesystem roots read for the per-user GPU allowlist; injectable for tests.
+
+    ``unit_dirs`` are systemd unit directories, highest precedence first.
+    """
+
+    unit_dirs: Tuple[Path, ...] = (
+        Path("/etc/systemd/system.control"),
+        Path("/run/systemd/system.control"),
+        Path("/etc/systemd/system"),
+        Path("/run/systemd/system"),
+    )
+    nvidia_proc_gpus: Path = Path("/proc/driver/nvidia/gpus")
+
+
+@dataclass(frozen=True)
 class Config:
     data_dir: Path
     gpu_count: int = 1
@@ -203,6 +219,8 @@ class Config:
     no_show_grace_seconds: int = 0
     no_show_exempt_uids: Tuple[int, ...] = ()
     default_mode: str = MODE_SHARED
+    # Not read from the config file; tests inject fake roots.
+    gpu_access_roots: Optional[GpuAccessRoots] = None
 
     def __post_init__(self) -> None:
         for name in (
