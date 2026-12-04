@@ -5111,7 +5111,7 @@ def _status_command(
         chart_start = start - timedelta(hours=2) if args.start == "now" else start
         active = list_active(store.load(), now)
         try:
-            unbooked = load_current_unbooked(config, now, active)
+            unbooked = load_current_unbooked(config)
         except Exception as exc:  # unreadable usage data must not fail the chart
             print(f"warning: unbooked GPU use not drawn: {exc}", file=sys.stderr)
             unbooked = []

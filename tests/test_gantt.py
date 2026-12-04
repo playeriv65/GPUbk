@@ -15,14 +15,13 @@ from bk.gantt import (
     MAX_NAMES_BYTES,
     UnbookedUse,
     bar_text,
-    current_holders,
-    current_unbooked,
     draw_gantt,
     load_current_unbooked,
     load_display_names,
     merged_bars,
     render_gantt,
     row_labels,
+    unbooked_from_episodes,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,18 +42,8 @@ def reservation(username="bob01", label="project-x"):
 T0 = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
 
 
-def sample(gpu, minute, user="carol01", status="unreserved", active=1):
-    def stamp(offset):
-        return (T0 + timedelta(minutes=offset)).isoformat().replace("+00:00", "Z")
-
-    return {
-        "gpu": gpu,
-        "username": user,
-        "status": status,
-        "window_start": stamp(minute),
-        "window_end": stamp(minute + 1),
-        "active_sample_count": active,
-    }
+def episode(kind, gpu, user):
+    return {"kind": kind, "gpu": gpu, "username": user, "episode_id": "e", "since": "2026-12-04T03:00:00Z"}
 
 
 class MergedBarsTests(unittest.TestCase):
@@ -90,54 +79,15 @@ class MergedBarsTests(unittest.TestCase):
         )
 
 
-class CurrentUnbookedTests(unittest.TestCase):
-    def build(self, samples, holders=(), sampled_minute=30):
-        return current_unbooked(
-            samples, T0 + timedelta(minutes=sampled_minute, seconds=40), holders
-        )
-
-    def test_only_latest_window_counts(self):
-        samples = [sample(4, 0), sample(4, 28), sample(5, 29), sample(6, 29, user="x")]
-        # Windows ending at minute 30 are the newest; here that is minute 29's window.
+class UnbookedFromEpisodesTests(unittest.TestCase):
+    def test_only_unbooked_episodes_are_listed_sorted(self):
+        episodes = [episode("idle", 1, "alice"), episode("unbooked", 5, "gbkt2"), episode("unbooked", 2, "gbkt1")]
         self.assertEqual(
-            self.build(samples), [UnbookedUse(5, "carol01"), UnbookedUse(6, "x")]
+            unbooked_from_episodes(episodes), [UnbookedUse(2, "gbkt1"), UnbookedUse(5, "gbkt2")]
         )
 
-    def test_holder_row_without_processes_is_not_running(self):
-        # The monitor writes an empty row for a booking holder; after the booking ends it is
-        # still the newest row but no process ran.
-        samples = [sample(0, 29, user="alice", status="ok", active=0)]
-        self.assertEqual(self.build(samples), [])
-
-    def test_row_with_processes_after_booking_end_is_unbooked(self):
-        samples = [sample(0, 29, user="alice", status="unreserved", active=3)]
-        self.assertEqual(self.build(samples), [UnbookedUse(0, "alice")])
-
-    def test_booking_made_after_the_sample_clears_the_user(self):
-        # The sample still says unreserved; the ledger now has her booking on GPU 2.
-        samples = [sample(2, 29)]
-        self.assertEqual(self.build(samples, holders={(2, "carol01")}), [])
-
-    def test_booking_on_another_gpu_does_not_count(self):
-        samples = [sample(4, 29, status="ok")]
-        self.assertEqual(self.build(samples, holders={(5, "carol01")}), [UnbookedUse(4, "carol01")])
-
-    def test_users_stay_separate(self):
-        samples = [sample(4, 29, status="wrong-gpu"), sample(4, 29, user="x"), sample(4, 29, user="y")]
-        self.assertEqual(
-            self.build(samples, holders={(4, "y")}),
-            [UnbookedUse(4, "carol01"), UnbookedUse(4, "x")],
-        )
-
-    def test_stale_samples_and_empty_are_not_current(self):
-        self.assertEqual(self.build([sample(4, 10)]), [])
-        self.assertEqual(self.build([]), [])
-
-    def test_current_holders_only_cover_now(self):
-        now = datetime.now(timezone.utc)
-        future = dict(reservation("x"), start_at=(now + timedelta(hours=1)).isoformat(),
-                      end_at=(now + timedelta(hours=2)).isoformat())
-        self.assertEqual(current_holders([reservation(), future], now), {(0, "bob01")})
+    def test_no_episodes_is_empty(self):
+        self.assertEqual(unbooked_from_episodes([]), [])
 
 
 class GanttNamesTests(unittest.TestCase):
@@ -253,12 +203,17 @@ class GanttNamesTests(unittest.TestCase):
                     self.assertLessEqual(label.get_window_extent().x1, figure_px)
 
     def test_stale_monitor_sample_raises(self):
-        now = datetime.now(timezone.utc)
-        payload = {"collector": {"fresh": False, "state": "stale"}, "records": []}
+        payload = {"collector": {"state": "stale"}, "fresh": False, "episodes": []}
         with mock.patch("bk.usage_api.UsageQueryService") as service:
-            service.return_value.samples.return_value = payload
+            service.return_value.now.return_value = payload
             with self.assertRaisesRegex(ValueError, "stale"):
-                load_current_unbooked(mock.Mock(), now, [])
+                load_current_unbooked(mock.Mock())
+
+    def test_fresh_payload_yields_unbooked_users(self):
+        payload = {"collector": {}, "fresh": True, "episodes": [episode("unbooked", 3, "gbkt1")]}
+        with mock.patch("bk.usage_api.UsageQueryService") as service:
+            service.return_value.now.return_value = payload
+            self.assertEqual(load_current_unbooked(mock.Mock()), [UnbookedUse(3, "gbkt1")])
 
     def test_cli_stale_sample_warns_and_leaves_column_empty(self):
         from bk.cli import main as cli_main

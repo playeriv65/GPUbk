@@ -33,12 +33,10 @@ UNBOOKED_COLOR = "#c02020"
 RULE_COLOR = "#bdbdbd"
 BAND_COLOR = "#f3f3f3"
 GRID_COLOR = "#e3e3e3"
-# The newest per-minute sample window must end this close to the monitor's last sample.
-MAX_SAMPLE_LAG_SECONDS = 120
 
 
 class UnbookedUse(NamedTuple):
-    """A user running on a GPU that no booking of theirs covers, in the latest sample."""
+    """A user with an unbooked episode on a GPU, as decided by the monitor."""
 
     gpu: int
     username: str
@@ -102,71 +100,21 @@ def merged_bars(
     return bars
 
 
-def current_unbooked(
-    samples: Iterable[Mapping[str, object]],
-    sampled_at: datetime,
-    holders: Iterable[tuple[int, str]],
-    max_lag_seconds: float = MAX_SAMPLE_LAG_SECONDS,
-) -> list[UnbookedUse]:
-    """Users running on a GPU in the latest per-minute usage sample with no booking there now.
-
-    ``samples`` are usage-sample records (``window_start``/``window_end``, ``gpu``,
-    ``username``, ``status``, ``active_sample_count``); a row counts as running only when
-    ``active_sample_count`` > 0, because the monitor also writes an empty per-minute row for
-    every reservation holder; ``sampled_at`` is the monitor's last sample time;
-    ``holders`` are the (GPU, user name) pairs of reservations active now. Only the newest
-    window counts, and only when it ends within ``max_lag_seconds`` of ``sampled_at`` (an
-    older one means nothing ran since). Whether a user is booked is decided from
-    ``holders``, not from the sample's stored status, so a booking made after the sample
-    clears the user at once.
-    """
-    records = [
-        (parse_iso(str(item["window_end"])), item)
-        for item in samples
-        if isinstance(item.get("gpu"), int)
-        and item.get("status") in ("ok", "unreserved", "wrong-gpu")
-    ]
-    if not records:
-        return []
-    newest = max(end for end, _ in records)
-    if (sampled_at - newest).total_seconds() > max_lag_seconds:
-        return []
-    booked = set(holders)
-    running = {
-        (int(item["gpu"]), str(item.get("username") or item.get("uid") or "?"))
-        for end, item in records
-        if end == newest and int(item.get("active_sample_count") or 0) > 0
-    }
-    return [UnbookedUse(*key) for key in sorted(running - booked)]
-
-
-def current_holders(reservations: Iterable[Mapping[str, object]], now: datetime) -> set[tuple[int, str]]:
-    """(GPU, user name) pairs of reservations that cover ``now``."""
-    return {
-        (int(gpu), str(item.get("username") or "?"))
-        for item in reservations
-        if parse_iso(str(item["start_at"])) <= now < parse_iso(str(item["end_at"]))
-        for gpu in item.get("gpus") or ()
-    }
-
-
-def load_current_unbooked(
-    config: "Config", now: datetime, reservations: Iterable[Mapping[str, object]]
-) -> list[UnbookedUse]:
-    """Read the monitor's recent per-minute usage samples (all users) for current unbooked use."""
+def load_current_unbooked(config: "Config") -> list[UnbookedUse]:
+    """Unbooked episodes from the monitor's occupancy document (``bk usage now``)."""
     from .usage_api import UsageQueryService
 
-    payload = UsageQueryService(config).samples(
-        start=now - timedelta(minutes=10),
-        end=now,
-        resolution="1m",
-        include_workloads=False,
-    )
-    collector = payload["collector"]
-    if not collector.get("fresh"):
-        raise ValueError(f"monitor sample is stale ({collector.get('state', 'unknown')})")
-    return current_unbooked(
-        payload["records"], parse_iso(collector["sampled_at"]), current_holders(reservations, now)
+    payload = UsageQueryService(config).now()
+    if not payload.get("fresh"):
+        raise ValueError(f"monitor sample is stale ({payload['collector'].get('state', 'unknown')})")
+    return unbooked_from_episodes(payload["episodes"])
+
+
+def unbooked_from_episodes(episodes: Iterable[Mapping[str, object]]) -> list[UnbookedUse]:
+    return sorted(
+        UnbookedUse(int(item["gpu"]), str(item["username"]))  # type: ignore[call-overload]
+        for item in episodes
+        if item.get("kind") == "unbooked"
     )
 
 

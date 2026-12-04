@@ -40,6 +40,7 @@ def run_usage_cli(argv: List[str], config: Config) -> int:
         "users",
         "events",
         "samples",
+        "now",
         "storage",
         "capabilities",
         "maintain",
@@ -52,6 +53,9 @@ def run_usage_cli(argv: List[str], config: Config) -> int:
         from .live_usage_demo import main as run_live_usage_demo
 
         return run_live_usage_demo(args_argv)
+
+    if action == "now":
+        return _now_command(args_argv, config)
 
     if action in {"storage", "capabilities", "maintain", "migrate"}:
         return _admin_command(action, args_argv, config)
@@ -127,12 +131,37 @@ def _usage_help_parser() -> argparse.ArgumentParser:
     commands.add_parser("users", help="summarize visible users")
     commands.add_parser("events", help="show process audit events")
     commands.add_parser("samples", help="show versioned time-series samples")
+    commands.add_parser("now", help="show who runs without a booking and which bookings are idle")
     commands.add_parser("storage", help="inspect retention tiers and storage size")
     commands.add_parser("capabilities", help="show telemetry API capabilities")
     commands.add_parser("maintain", help="preview or apply retention maintenance")
     commands.add_parser("migrate", help="preview or migrate legacy telemetry")
     commands.add_parser("demo", help="book one idle GPU and verify live usage accounting")
     return parser
+
+
+def _now_command(argv: List[str], config: Config) -> int:
+    parser = argparse.ArgumentParser(prog="bk usage now")
+    parser.add_argument("-j", "--json", action="store_true", help="emit one stable versioned JSON object")
+    parser.add_argument("-c", "--compact", action="store_true", help="compact JSON with --json")
+    args = parser.parse_args(argv)
+    payload = UsageQueryService(config, _store(config)).now()
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=None if args.compact else 2))
+        return 0
+    _print_collector_summary(payload.get("collector"))
+    if not payload["sampled_at"]:
+        print("no occupancy sample has been recorded")
+        return 0
+    if not payload["fresh"]:
+        print("occupancy sample is stale; the list below may be out of date")
+    episodes = payload["episodes"]
+    if not episodes:
+        print("no unbooked use and no idle booking")
+    for item in episodes:
+        since = parse_iso(item["since"]).astimezone()
+        print(f"GPU {item['gpu']:<2} {item['kind']:<8} {item['username']:<16} since {since:%m-%d %H:%M}")
+    return 0
 
 
 def _admin_command(action: str, argv: List[str], config: Config) -> int:

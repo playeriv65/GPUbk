@@ -91,6 +91,39 @@ class UsageQueryService:
             "warnings": list(dict.fromkeys(self.store.last_warnings)),
         }
 
+    def now(self) -> dict:
+        """Current occupancy episodes as decided by the monitor (all users).
+
+        ``fresh`` is true when the monitor heartbeat is fresh and the occupancy document is
+        not older than the collector's staleness limit.
+        """
+        generated_at = utc_now()
+        collector = self.store.load_collector_status(
+            now=generated_at, expected_gpu_count=self.config.gpu_count
+        )
+        document = self.store.load_occupancy()
+        sampled_at = document.get("sampled_at")
+        age = None
+        if sampled_at:
+            age = round(max(0.0, (generated_at - parse_iso(sampled_at)).total_seconds()), 3)
+        limit = collector.get("stale_after_seconds")
+        fresh = bool(
+            collector.get("fresh") and age is not None and limit is not None and age <= limit
+        )
+        return {
+            "schema_version": USAGE_API_VERSION,
+            "kind": "usage-now",
+            "generated_at": to_iso(generated_at),
+            "node": stable_node_identity(),
+            "collector": collector,
+            "fresh": fresh,
+            "sampled_at": sampled_at,
+            "age_seconds": age,
+            "tracking_since": document.get("tracking_since"),
+            "episodes": document.get("episodes", []),
+            "ended": document.get("ended", []),
+        }
+
     def events(
         self,
         *,

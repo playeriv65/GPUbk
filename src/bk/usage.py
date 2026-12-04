@@ -76,6 +76,17 @@ class HistoricalGpuLoad:
     sample_count: int = 0
 
 
+def current_reservations(reservations: Sequence[dict], at: datetime) -> List[dict]:
+    """Active reservations whose window covers ``at``; the one definition of "booked now"."""
+    return [
+        item
+        for item in reservations
+        if item.get("status") == "active"
+        and parse_iso(item["start_at"]) <= at
+        and at < parse_iso(item["end_at"])
+    ]
+
+
 def classify_process_usage(
     snapshots: Sequence[GpuSnapshot],
     reservations: Sequence[dict],
@@ -84,13 +95,7 @@ def classify_process_usage(
     container_groups: Sequence[str] = (),
 ) -> Dict[int, List[ProcessUsage]]:
     at = at or utc_now()
-    current = [
-        item
-        for item in reservations
-        if item.get("status") == "active"
-        and parse_iso(item["start_at"]) <= at
-        and at < parse_iso(item["end_at"])
-    ]
+    current = current_reservations(reservations, at)
     result: Dict[int, List[ProcessUsage]] = {}
     access_check = container_uid_allowed or (
         lambda runtime, uid: _uid_can_use_container_runtime(runtime, uid, container_groups)

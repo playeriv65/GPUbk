@@ -4,6 +4,13 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- Current occupancy is decided in one place, the monitor. After every sample it keeps
+  `usage/occupancy.json`: one `unbooked` or `idle` episode per GPU and user, each with a stable
+  `episode_id` and the `since` time tracked across samples (`occupancy.py`), and read with the
+  new `bk usage now --json`. The monitor also samples when the ledger file changes and at
+  reservation start/end (these extra samples are not added to the per-interval rollups). The
+  Gantt "No booking" column reads the unbooked episodes; the per-minute rows are statistics only.
+
 - A booking without a start now means "from now": `bk`, `bk x/s/run/p`, the guided
   prompt, `bk agent recommend`, `bk cluster book`, and the MCP tools start in the
   current slice, and a busy GPU is a conflict (exit 2, `nearest available: ...`)

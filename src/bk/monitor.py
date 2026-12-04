@@ -25,6 +25,7 @@ from .gpu import (
     snapshot,
 )
 from .models import BookingError
+from .occupancy import advance_occupancy
 from .node_identity import node_record_extension, stable_node_identity
 from .policy import DaemonPolicyError, PolicyGuardedLedgerStore
 from .scheduler import list_active
@@ -120,6 +121,11 @@ class UsageMonitor:
         self.rollup_seconds = rollup_seconds
         self.snapshot_provider = snapshot_provider
         self.previous_state = audit_store.load_state()
+        load_occupancy = getattr(audit_store, "load_occupancy", None)
+        self.occupancy: Optional[dict] = load_occupancy() if callable(load_occupancy) else None
+        # Earliest future start or end among active reservations: the next moment the
+        # occupancy can change without a ledger write.
+        self.next_boundary: Optional[datetime] = None
         self.load_history = audit_store.load_load_history()
         self._rollups: Dict[Tuple[object, ...], dict] = {}
         self._device_rollups: Dict[Tuple[object, ...], dict] = {}
@@ -155,7 +161,15 @@ class UsageMonitor:
         self._pending_warnings: List[str] = []
         self._closed = False
 
-    def collect(self, sampled_at: Optional[datetime] = None) -> MonitorSample:
+    def collect(
+        self, sampled_at: Optional[datetime] = None, *, statistical: bool = True
+    ) -> MonitorSample:
+        """Take one sample and update events and the occupancy document.
+
+        ``statistical`` is False for extra samples taken on a ledger change or a reservation
+        boundary: they refresh the state but are not added to the per-interval rollups, whose
+        observed seconds assume one sample per configured interval.
+        """
         if self._closed:
             raise RuntimeError("monitor is closed")
         sampled_at = sampled_at or utc_now()
@@ -217,10 +231,16 @@ class UsageMonitor:
             self.audit_store.commit_state_transition(events, current_state)
         self.previous_state = current_state
 
-        groups = _usage_groups(devices, usage_by_gpu, reservations, sampled_at, workload_ids)
-        _attach_node_extensions(groups, self._node_identity, devices)
-        self._record_groups(groups, sampled_at)
-        self._record_device_load(devices, sampled_at)
+        warnings.extend(
+            self._update_occupancy(
+                ledger, usage_by_gpu, devices, process_gap, sampled_at
+            )
+        )
+        if statistical:
+            groups = _usage_groups(devices, usage_by_gpu, reservations, sampled_at, workload_ids)
+            _attach_node_extensions(groups, self._node_identity, devices)
+            self._record_groups(groups, sampled_at)
+            self._record_device_load(devices, sampled_at)
         flushed = self.flush_rollups(sampled_at)
         warnings.extend(
             self._write_collector_status(
@@ -244,6 +264,34 @@ class UsageMonitor:
             rollups_flushed=flushed,
             warnings=tuple(dict.fromkeys(warnings)),
         )
+
+    def _update_occupancy(
+        self,
+        ledger: dict,
+        usage_by_gpu: Dict[int, List[ProcessUsage]],
+        devices: Sequence[GpuSnapshot],
+        process_gap: frozenset,
+        sampled_at: datetime,
+    ) -> List[str]:
+        all_reservations = ledger.get("reservations", [])
+        self.next_boundary = _next_boundary(all_reservations, sampled_at)
+        document = advance_occupancy(
+            self.occupancy,
+            usage_by_gpu,
+            all_reservations,
+            sampled_at,
+            interval_seconds=self.interval_seconds,
+            unobserved_gpus=process_gap,
+        )
+        self.occupancy = document
+        save = getattr(self.audit_store, "save_occupancy", None)
+        if not callable(save):
+            return []
+        try:
+            save(document)
+        except (OSError, ValueError) as exc:
+            return [f"occupancy write failed: {exc}"]
+        return []
 
     def _telemetry_gap_warnings(
         self,
@@ -623,6 +671,7 @@ def run_monitor(
             f"another monitor or telemetry maintenance writer is active for {config.data_dir}"
         ) from exc
     samples = 0
+    ledger_path = Path(config.data_dir) / "ledger.json"
     try:
         stop_event = stop_event if stop_event is not None else threading.Event()
         previous_handlers = _install_signal_handlers(stop_event)
@@ -633,16 +682,22 @@ def run_monitor(
                 f"data={config.data_dir}"
             )
             try:
+                scheduled = True
+                next_scheduled = time.monotonic()
                 while not stop_event.is_set():
                     started = time.monotonic()
-                    result = monitor.collect()
+                    stamp = _ledger_stamp(ledger_path)
+                    result = monitor.collect(statistical=scheduled)
                     samples += 1
                     if once or verbose or result.events or result.warnings:
                         _print_monitor_sample(result)
                     if once or (max_samples is not None and samples >= max_samples):
                         break
-                    delay = max(0.0, interval_seconds - (time.monotonic() - started))
-                    stop_event.wait(delay)
+                    if scheduled:
+                        next_scheduled = started + interval_seconds
+                    scheduled = _wait_for_sample(
+                        stop_event, next_scheduled, started, stamp, ledger_path, monitor
+                    )
             except DaemonPolicyError:
                 monitor.abort()
                 raise
@@ -661,6 +716,38 @@ def run_monitor(
     return 0
 
 
+LEDGER_POLL_SECONDS = 1.0
+MIN_EXTRA_SAMPLE_GAP_SECONDS = 2.0
+
+
+def _wait_for_sample(
+    stop_event: threading.Event,
+    next_scheduled: float,
+    last_sample: float,
+    ledger_stamp: Optional[tuple],
+    ledger_path: Path,
+    monitor: UsageMonitor,
+) -> bool:
+    """Wait for the next sample; True when it is the scheduled one, False for an extra one.
+
+    An extra sample is taken when the ledger file changed (a reservation was created,
+    cancelled or edited) or a reservation boundary passed, so the occupancy state never lags
+    the ledger by a whole interval. The configured interval is otherwise unchanged.
+    """
+    while not stop_event.is_set():
+        now = time.monotonic()
+        if now >= next_scheduled:
+            return True
+        if now - last_sample >= MIN_EXTRA_SAMPLE_GAP_SECONDS:
+            boundary = monitor.next_boundary
+            if _ledger_stamp(ledger_path) != ledger_stamp or (
+                boundary is not None and utc_now() >= boundary
+            ):
+                return False
+        stop_event.wait(max(0.0, min(LEDGER_POLL_SECONDS, next_scheduled - now)))
+    return True
+
+
 def _close_failed_monitor(monitor: UsageMonitor, samples: int) -> None:
     try:
         flushed = monitor.close(record_stopped=False)
@@ -674,6 +761,29 @@ def _close_failed_monitor(monitor: UsageMonitor, samples: int) -> None:
     for warning in warnings:
         print(f"monitor warning: {warning}")
     print(f"monitor failed: samples={samples} partial_rollups={flushed}")
+
+
+def _next_boundary(reservations: Sequence[dict], after: datetime) -> Optional[datetime]:
+    times = []
+    for item in reservations:
+        if item.get("status") != "active":
+            continue
+        for field in ("start_at", "end_at"):
+            try:
+                moment = parse_iso(item[field])
+            except (KeyError, ValueError):
+                continue
+            if moment > after:
+                times.append(moment)
+    return min(times) if times else None
+
+
+def _ledger_stamp(path: Path) -> Optional[tuple]:
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_ino, info.st_mtime_ns, info.st_size)
 
 
 def _install_signal_handlers(stop_event: threading.Event) -> Dict[int, object]:

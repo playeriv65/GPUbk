@@ -20,6 +20,7 @@ bk worker --status --json
 bk log --limit 100 --json
 bk usage me --since 24h --json --compact
 bk usage samples --since 2d --resolution 5m --json --compact
+bk usage now --json --compact
 bk c status --json
 bk c check --json
 bk c check --jobs --json
@@ -71,6 +72,7 @@ Recommendation fields:
 - `gpu_details`: live status, predicted recent load, reservation pressure, physical free VRAM, and projected reservation headroom.
 - `nearest_available`: suggestion only when an exact request is unavailable.
 - `share_units_per_gpu` and `share_capacity_units_per_gpu`: integer admission slots requested and available on each GPU. Missing request fields on legacy reservations mean one slot.
+- `bk usage now --json` (`kind=usage-now`): the monitor's current occupancy, all users. `episodes` holds one entry per user and GPU: `kind=unbooked` (a process runs with no booking covering it) or `kind=idle` (a booking covers the GPU and its holder has no process there), each with `episode_id`, `since`, `last_sample_at` and, for idle, `reservation_id`. `ended` lists finished episodes of the last 24 h with `ended_at` and `end_reason` (`used_again`, `released`, `expired`, `stopped`, `booked`, `monitor-gap`). `fresh` is false when the monitor heartbeat or the document is stale; then nothing is known. The monitor also samples right after a ledger change and at reservation start/end, so the list does not lag a booking by a whole interval. Per-minute `usage samples` rows are statistics only.
 - `unbooked_users_on_gpus` (booking results): GPU index to the other users running there now with no booking on it; the booking itself succeeded.
 - `warnings`: incomplete history, live-busy device, memory assumption, or allocator fallback.
 - Scheduled job objects may include `launch_guard_state=waiting`, `waiting_since`, and a

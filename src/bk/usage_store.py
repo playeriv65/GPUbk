@@ -151,6 +151,7 @@ class UsageAuditStore:
         self.transition_journal_path = self.usage_dir / "state-transition.json"
         self.load_path = self.usage_dir / "load.json"
         self.collector_path = self.usage_dir / "collector.json"
+        self.occupancy_path = self.usage_dir / "occupancy.json"
         self.users_path = self.usage_dir / "users.json"
         self.workloads_path = self.usage_dir / "workloads.v1.jsonl"
         self.key_path = self.usage_dir / "workload.key"
@@ -303,6 +304,27 @@ class UsageAuditStore:
             self.file_mode,
             self.usage_dir,
             ".load.",
+            expected_gid=self._managed_gid(),
+        )
+
+    def load_occupancy(self) -> dict:
+        """Read the monitor's current occupancy document; an empty one when absent or invalid."""
+        from .occupancy import empty_occupancy
+
+        try:
+            payload = self._read_json(self.occupancy_path)
+        except (OSError, ValueError, json.JSONDecodeError):
+            return empty_occupancy()
+        return payload if isinstance(payload, dict) else empty_occupancy()
+
+    def save_occupancy(self, payload: dict) -> None:
+        self.ensure()
+        _atomic_write_json(
+            self.occupancy_path,
+            payload,
+            self.file_mode,
+            self.usage_dir,
+            ".occupancy.",
             expected_gid=self._managed_gid(),
         )
 
