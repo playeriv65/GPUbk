@@ -533,6 +533,28 @@ bk agent edit 6e957ef1 --duration 2h --op-id edit-20260712-001 --compact
 bk agent cancel 6e957ef1 --compact
 ```
 
+### 谁来订：agent 订卡模式
+
+默认情况下，coding agent 不会自己订 GPU。`manual` 模式下，只有你明确要求（比如“帮我订
+GPU 3 两小时”）它才会订；任务需要 GPU 而你没有生效中的预约时，它会告诉你怎么订（在实验室
+Slack 频道认领、终端里 `bk 1 4h -g N` 或 `bk t`、或让 agent 帮你订），并给出一条针对
+`bk g` 显示当前可用 GPU 的具体命令，然后等待。`auto` 模式下，任务需要 GPU 时它自己订，
+订完告诉你订了什么。
+
+```bash
+bk agent booking             # 查看当前模式
+bk agent booking auto        # 允许你的 agent 自己订
+bk agent booking manual      # 回到默认；加 --json 输出机器可读结果
+```
+
+不带参数时会打印当前模式、对 agent 的含义，以及切到另一种模式会改变什么。context 里的
+`agent_booking.change` 是同一句说明，另有机器可读的 `switch_command`。
+
+该模式按 Linux 用户保存在 `$XDG_CONFIG_HOME/gpubk/agent.json`（默认
+`~/.config/gpubk/agent.json`），对该用户的所有 agent 和会话生效。`bk --as USER` 不会改写
+别人的设置，它始终属于实际调用者。`bk agent context`（以及 MCP 的 `get_gpu_context`）
+用 `agent_booking: {mode, rule, change, switch_command}` 报告该模式；内置 Skill 要求 agent 遵守。
+
 create 和 edit 必须使用稳定的 operation ID。完全相同的重试返回 `status=exists`；
 同一个 ID 被用于不同写入时会拒绝执行。recommend 只读，身份始终来自本地进程 UID。
 对于已经提交的完全相同重试，GPUBK 会在实时 GPU 探测、外部 allocator 和私有命令

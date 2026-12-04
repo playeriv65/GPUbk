@@ -656,6 +656,32 @@ bk agent edit 6e957ef1 --duration 2h --op-id edit-20260712-001 --compact
 bk agent cancel 6e957ef1 --compact
 ```
 
+### Who books: agent booking mode
+
+By default coding agents do not book GPUs on their own. In `manual` mode an agent
+books only when you ask it to ("book GPU 3 for two hours" counts); when a task
+needs a GPU and you have no active booking, it tells you how to book (claim in
+the lab Slack channel, `bk 1 4h -g N` or `bk t` in a terminal, or ask the agent)
+and suggests a command for a GPU that `bk g` shows as usable now, then waits.
+In `auto` mode it books when a task needs a GPU and tells you what it booked.
+
+```bash
+bk agent booking             # print the current mode
+bk agent booking auto        # let your agents book on their own
+bk agent booking manual      # back to the default; add --json for machine output
+```
+
+Without an argument the command prints the current mode, what it means for
+agents, and what the other mode would change. Context carries the same text as
+`agent_booking.change` plus the machine-readable `switch_command`.
+
+The mode is per Linux user, stored in `$XDG_CONFIG_HOME/gpubk/agent.json`
+(default `~/.config/gpubk/agent.json`), and applies to every agent and session
+of that user. `bk --as USER` does not redirect it: the setting always belongs to
+the real calling user. `bk agent context` (and the MCP `get_gpu_context` tool)
+reports it as `agent_booking: {mode, rule, change, switch_command}`; the bundled Skill tells the
+agent to follow it.
+
 Create and edit operations require a stable operation ID. An identical retry
 returns `status=exists`; reusing the ID for a different write is rejected.
 GPUBK resolves a committed exact retry before live GPU probing, external

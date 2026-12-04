@@ -49,6 +49,11 @@ from .models import (
 )
 from .node_identity import stable_node_identity
 from .policy import DAEMON_POLICY_EXIT_CODE, DaemonPolicyError, validate_ledger_policy
+from .agent_booking import (
+    AGENT_BOOKING_MODES,
+    agent_booking_document,
+    save_agent_booking_mode,
+)
 from .presets import (
     delete_preset,
     get_preset,
@@ -1786,11 +1791,37 @@ def _job_retry_command(argv: List[str], store: LedgerStore) -> int:
     return 0
 
 
+def _agent_booking_command(args: argparse.Namespace) -> int:
+    # The setting lives in the real calling user's config; `bk --as` never
+    # redirects it, because the opt-in must come from the user whose agents book.
+    try:
+        if args.mode is not None:
+            save_agent_booking_mode(args.mode)
+        document = agent_booking_document()
+    except (ValueError, OSError) as exc:
+        print(f"bk agent booking: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({"kind": "agent_booking", **document}, sort_keys=True))
+    else:
+        verb = "set to" if args.mode is not None else "is"
+        print(f"Agent booking mode {verb}: {document['mode']}")
+        print(f"Agents now: {document['rule']}")
+        print(document["change"])
+    return 0
+
+
 def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     parser = argparse.ArgumentParser(prog="bk agent")
     subparsers = parser.add_subparsers(dest="action", required=True)
     context_parser = subparsers.add_parser("context", aliases=["ctx"], help="emit privacy-safe allocation context")
     context_parser.add_argument("--compact", action="store_true")
+    booking_parser = subparsers.add_parser(
+        "booking",
+        help="show or set whether agents may book GPUs on their own (manual|auto)",
+    )
+    booking_parser.add_argument("mode", nargs="?", choices=list(AGENT_BOOKING_MODES))
+    booking_parser.add_argument("--json", action="store_true")
     recommend_parser = subparsers.add_parser("recommend", aliases=["rec"], help="compute a read-only legal placement")
     recommend_parser.add_argument("count", type=int)
     recommend_parser.add_argument("duration")
@@ -1854,6 +1885,8 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     operation_parser.add_argument("operation_id")
     operation_parser.add_argument("--compact", action="store_true")
     args = parser.parse_args(argv)
+    if args.action == "booking":
+        return _agent_booking_command(args)
     actor = _current_actor()
     try:
         if args.action in {"context", "ctx"}:
@@ -4884,7 +4917,11 @@ JOBS AND USAGE
   bk u demo --yes                verify live accounting on one idle GPU
 
 AUTOMATION
+  Coding agents book GPUs only when you ask (manual, default).
+  `bk agent booking auto` lets them book when a task needs a GPU;
+  `bk agent booking manual` switches back.
   bk agent context               stable machine-readable context
+  bk agent booking [manual|auto] who books: agents or you
   bk agent recommend 2 1h       read-only legal placement
   bk agent operation OP_ID      query one retry-safe write
   bk mcp / bk skill install      MCP server or bundled Codex skill

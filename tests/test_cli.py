@@ -2328,6 +2328,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("AUTOMATION", result.stdout)
             self.assertIn("bk agent context", result.stdout)
+            self.assertIn("bk agent booking auto", result.stdout)
             self.assertIn("bk doctor", result.stdout)
             self.assertNotIn("ADMINISTRATION", result.stdout)
             self.assertNotIn("bk admin init", result.stdout)

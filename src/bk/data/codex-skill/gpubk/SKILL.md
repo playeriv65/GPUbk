@@ -7,10 +7,33 @@ description: Book GPUs on this shared server with GPUBK (`bk`). Use before runni
 
 Use GPUBK's structured interfaces. Do not scrape the TUI or human-readable tables.
 
+## Who Books
+
+Read `bk agent context` (MCP: `get_gpu_context`) first and follow `agent_booking.mode`
+and `agent_booking.rule`. The user chooses the mode, per Linux user; it covers every
+agent and session of that user.
+
+- `manual` (default): book only when the user asks you to; a plain request such as
+  "帮我订 GPU 3 两小时" counts. When a task needs a GPU and the user has no active
+  booking, do not book. Tell the user how to book: claim in the lab Slack channel as
+  usual, run `bk 1 4h -g N` or `bk t` in a terminal, or ask you to book. Suggest a concrete
+  command for a GPU that `bk g` shows as usable now, then wait.
+- `auto`: book on your own when the task needs a GPU, then tell the user what you booked.
+
+An explicit user request to book, extend, or release always authorizes that operation in
+either mode. Change the mode only when the user says so (for example "以后你自己订" →
+`bk agent booking auto`; "别自己订了" → `bk agent booking manual`); never switch it to
+make your own work easier. When you switch it at the user's request, tell the user what
+changes from now on (`auto`: you book whenever a task needs a GPU and report it; `manual`:
+you only suggest commands unless asked) and how to switch back. In `manual` mode, mention
+once per conversation: "If you run `bk agent booking auto`, I will book GPUs myself when a
+task needs one and tell you what I booked."
+
 ## Interpret The User's Request
 
 An explicit request to reserve, extend, or release a GPU authorizes that operation;
-do not ask for the same approval again. Resolve necessary missing parameters from
+do not ask for the same approval again. Without such a request, `agent_booking.mode`
+decides whether you may book at all. Resolve necessary missing parameters from
 the conversation and the configured policy, and ask only when neither provides
 them. Keep current reservation state in the service, not in remembered chat facts.
 
@@ -19,9 +42,10 @@ Pass `--gpu 1` (or `gpus=[1]` with MCP). The positional `1` in `bk 1 1h`
 is a GPU **count**. Before booking a requested index, inspect context and recommend
 that exact index; report a conflict rather than silently selecting another device.
 Use exclusive mode for benchmark and performance measurements. The monitor samples
-every GPU every 10 minutes, also during exclusive bookings; this was measured to have no
-effect on GPU timing. Context `policy.monitoring.last_sample` and `bk st` give the time of
-the last sample, so monitor-derived data can be up to 10 minutes old. Context policy shows
+every GPU, also during exclusive bookings, at the cadence in context
+`policy.monitoring.sample_interval_seconds`; sampling was measured to have no effect on GPU
+timing. Context `policy.monitoring.last_sample` and `bk st` give the time of the last sample,
+so monitor-derived data can be up to one sample interval old. Context policy shows
 the server `default_mode`; when it is `exclusive`, a booking without `--share` is exclusive,
 and a recommendation echoes the effective `request.mode`.
 

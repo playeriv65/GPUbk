@@ -72,10 +72,37 @@ class AgentServiceTests(unittest.TestCase):
         self.advice = build_gpu_advice(
             self.config, snapshots=self.snapshots, history={}, at=self.start
         )
+        self.xdg_patch = mock.patch.dict(
+            os.environ, {"XDG_CONFIG_HOME": str(Path(self.tmp.name) / "xdg")}
+        )
+        self.xdg_patch.start()
 
     def tearDown(self):
+        self.xdg_patch.stop()
         self.scheduler_now_patch.stop()
         self.tmp.cleanup()
+
+    def test_context_reports_agent_booking_in_both_modes(self):
+        from bk.agent_booking import (
+            AGENT_BOOKING_RULES,
+            AGENT_BOOKING_SWITCH,
+            save_agent_booking_mode,
+        )
+
+        for mode, change in (("manual", "auto"), ("auto", "manual")):
+            save_agent_booking_mode(mode)
+            context = build_agent_context(
+                self.config, self.store, self.actor, at=self.start, advice=self.advice
+            )
+            self.assertEqual(
+                context["agent_booking"],
+                {
+                    "mode": mode,
+                    "rule": AGENT_BOOKING_RULES[mode],
+                    "change": AGENT_BOOKING_SWITCH[change],
+                    "switch_command": f"bk agent booking {change}",
+                },
+            )
 
     def test_running_worker_warns_when_logout_persistence_is_disabled(self):
         warning = scheduled_job_worker_warning(
@@ -111,6 +138,8 @@ class AgentServiceTests(unittest.TestCase):
             "gpubk.administrator.v1",
         )
         self.assertEqual(context["administrator"]["account"]["uid"], os.getuid())
+        self.assertEqual(context["agent_booking"]["mode"], "manual")
+        self.assertEqual(context["agent_booking"]["switch_command"], "bk agent booking auto")
         self.assertEqual(context["policy"]["granularity_minutes"], 5)
         self.assertEqual(context["policy"]["access_mode"], "private")
         self.assertIsNone(context["policy"]["storage_gid"])

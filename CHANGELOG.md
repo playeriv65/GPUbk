@@ -4,6 +4,13 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- Per-user agent booking mode: `bk agent booking [manual|auto]` (default
+  `manual`, `--json`) stores whether coding agents may book GPUs on their own in
+  the caller's `$XDG_CONFIG_HOME/gpubk/agent.json`. `bk agent context` and the
+  MCP `get_gpu_context` tool report `agent_booking` (`mode`, `rule`, `change`, `switch_command`),
+  `bk --help` states the rule, and the bundled Skill gains a "Who books"
+  section. The Skill no longer hard-codes a 10 minute monitor cadence; it points
+  at `policy.monitoring`.
 - Live GPU telemetry is indexed by physical GPU: devices from NVML or
   nvidia-smi are matched by UUID through `/proc/driver/nvidia/gpus`, so inside a
   restricted systemd slice (where NVML renumbers visible GPUs from 0) busy-GPU

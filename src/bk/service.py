@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Sequence
 from . import __version__
 from .admin_info import administrator_info
 from .advisor import GpuAdvice, build_gpu_advice
+from .agent_booking import agent_booking_document
 from .allocator import AllocatorDecision, apply_external_allocator
 from .collector_status import monitor_sample_summary
 from .config import Config
@@ -729,6 +730,7 @@ def build_agent_context(
         "reservations": [
             _public_reservation(item, actor, config.max_shared_users) for item in active
         ],
+        "agent_booking": agent_booking_document(),
         "capabilities": agent_capabilities(config),
     }
 
