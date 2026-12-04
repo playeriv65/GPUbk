@@ -43,7 +43,7 @@ def reservation(username="bob01", label="project-x"):
 T0 = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
 
 
-def sample(gpu, minute, user="carol01", status="unreserved"):
+def sample(gpu, minute, user="carol01", status="unreserved", active=1):
     def stamp(offset):
         return (T0 + timedelta(minutes=offset)).isoformat().replace("+00:00", "Z")
 
@@ -53,6 +53,7 @@ def sample(gpu, minute, user="carol01", status="unreserved"):
         "status": status,
         "window_start": stamp(minute),
         "window_end": stamp(minute + 1),
+        "active_sample_count": active,
     }
 
 
@@ -101,6 +102,16 @@ class CurrentUnbookedTests(unittest.TestCase):
         self.assertEqual(
             self.build(samples), [UnbookedUse(5, "carol01"), UnbookedUse(6, "x")]
         )
+
+    def test_holder_row_without_processes_is_not_running(self):
+        # The monitor writes an empty row for a booking holder; after the booking ends it is
+        # still the newest row but no process ran.
+        samples = [sample(0, 29, user="alice", status="ok", active=0)]
+        self.assertEqual(self.build(samples), [])
+
+    def test_row_with_processes_after_booking_end_is_unbooked(self):
+        samples = [sample(0, 29, user="alice", status="unreserved", active=3)]
+        self.assertEqual(self.build(samples), [UnbookedUse(0, "alice")])
 
     def test_booking_made_after_the_sample_clears_the_user(self):
         # The sample still says unreserved; the ledger now has her booking on GPU 2.

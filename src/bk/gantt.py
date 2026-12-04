@@ -111,7 +111,9 @@ def current_unbooked(
     """Users running on a GPU in the latest per-minute usage sample with no booking there now.
 
     ``samples`` are usage-sample records (``window_start``/``window_end``, ``gpu``,
-    ``username``, ``status``); ``sampled_at`` is the monitor's last sample time;
+    ``username``, ``status``, ``active_sample_count``); a row counts as running only when
+    ``active_sample_count`` > 0, because the monitor also writes an empty per-minute row for
+    every reservation holder; ``sampled_at`` is the monitor's last sample time;
     ``holders`` are the (GPU, user name) pairs of reservations active now. Only the newest
     window counts, and only when it ends within ``max_lag_seconds`` of ``sampled_at`` (an
     older one means nothing ran since). Whether a user is booked is decided from
@@ -133,7 +135,7 @@ def current_unbooked(
     running = {
         (int(item["gpu"]), str(item.get("username") or item.get("uid") or "?"))
         for end, item in records
-        if end == newest
+        if end == newest and int(item.get("active_sample_count") or 0) > 0
     }
     return [UnbookedUse(*key) for key in sorted(running - booked)]
 
