@@ -13,12 +13,13 @@ from unittest import mock
 from bk import gantt
 from bk.gantt import (
     MAX_NAMES_BYTES,
+    UNBOOKED_BLOCK_SECONDS,
     UnbookedUse,
     bar_text,
+    current_unbooked,
     load_display_names,
     render_gantt,
     row_labels,
-    unbooked_intervals,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +40,7 @@ def reservation(username="gong0098", label="dlora-demand-gpu13"):
 T0 = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
 
 
-def sample(gpu, minute, user="liu03486", status="unreserved", length=1):
+def sample(gpu, minute, user="liu03486", status="unreserved"):
     def stamp(offset):
         return (T0 + timedelta(minutes=offset)).isoformat().replace("+00:00", "Z")
 
@@ -48,67 +49,42 @@ def sample(gpu, minute, user="liu03486", status="unreserved", length=1):
         "username": user,
         "status": status,
         "window_start": stamp(minute),
-        "window_end": stamp(minute + length),
+        "window_end": stamp(minute + 1),
     }
 
 
-def run(gpu, first, last, **kwargs):
-    return [sample(gpu, minute, **kwargs) for minute in range(first, last)]
+class CurrentUnbookedTests(unittest.TestCase):
+    def build(self, samples, sampled_minute=30):
+        return current_unbooked(samples, T0 + timedelta(minutes=sampled_minute, seconds=40))
 
-
-def minutes(use):
-    return (use.start - T0).total_seconds() / 60, (use.end - T0).total_seconds() / 60
-
-
-class UnbookedIntervalTests(unittest.TestCase):
-    def build(self, samples, start=0, now=60, gap=60, minimum=600):
-        return unbooked_intervals(
-            samples, T0 + timedelta(minutes=start), T0 + timedelta(minutes=now), gap, minimum
-        )
-
-    def test_consecutive_minutes_become_one_span(self):
-        result = self.build(run(4, 5, 25))
-        self.assertEqual([(u.gpu, u.username, minutes(u)) for u in result], [(4, "liu03486", (5, 25))])
-
-    def test_ends_where_a_booking_starts_covering_the_process(self):
-        samples = run(0, 0, 30) + run(0, 30, 60, status="ok")
-        result = self.build(samples)
-        self.assertEqual([minutes(u) for u in result], [(0, 30)])
-
-    def test_minute_with_booked_and_unbooked_records_is_booked(self):
-        samples = run(0, 0, 20) + [sample(0, 20), sample(0, 20, status="ok")]
-        self.assertEqual([minutes(u) for u in self.build(samples)], [(0, 20)])
-
-    def test_wrong_gpu_counts_and_clip_to_window_and_now(self):
-        samples = run(4, 0, 30, status="wrong-gpu")
-        result = self.build(samples, start=10, now=25)
-        self.assertEqual([minutes(u) for u in result], [(10, 25)])
-
-    def test_gap_merge_and_short_spans_dropped(self):
-        samples = run(4, 0, 12) + run(4, 13, 25) + run(4, 40, 45)
-        # Spans 0-12 and 13-25 are a minute apart and merge; 40-45 is under 10 minutes.
-        self.assertEqual([minutes(u) for u in self.build(samples, gap=60)], [(0, 25)])
+    def test_only_latest_window_counts(self):
+        samples = [sample(4, 0), sample(4, 28), sample(5, 29), sample(6, 29, user="x")]
+        # Windows ending at minute 30 are the newest; here that is minute 29's window.
         self.assertEqual(
-            [minutes(u) for u in self.build(samples, gap=0)], [(0, 12), (13, 25)]
+            self.build(samples), [UnbookedUse(5, "liu03486"), UnbookedUse(6, "x")]
         )
 
-    def test_ten_minute_rollup_windows_are_spans(self):
-        samples = [sample(4, 0, length=10), sample(4, 10, length=10)]
-        self.assertEqual([minutes(u) for u in self.build(samples)], [(0, 20)])
+    def test_process_covered_by_a_booking_later_is_not_current(self):
+        samples = [sample(0, 5), sample(0, 29, status="ok")]
+        self.assertEqual(self.build(samples), [])
 
-    def test_users_and_gpus_stay_separate(self):
-        samples = run(4, 0, 15) + run(4, 0, 15, user="x") + run(5, 0, 15)
+    def test_booked_and_unbooked_in_one_window_is_booked(self):
+        samples = [sample(0, 29), sample(0, 29, status="ok")]
+        self.assertEqual(self.build(samples), [])
+
+    def test_wrong_gpu_counts_and_users_stay_separate(self):
+        samples = [
+            sample(4, 29, status="wrong-gpu"),
+            sample(4, 29, user="x"),
+            sample(4, 29, user="y", status="ok"),
+        ]
         self.assertEqual(
-            sorted((u.gpu, u.username) for u in self.build(samples)),
-            [(4, "liu03486"), (4, "x"), (5, "liu03486")],
+            self.build(samples), [UnbookedUse(4, "liu03486"), UnbookedUse(4, "x")]
         )
 
-    def test_booked_only_is_excluded(self):
-        self.assertEqual(self.build(run(4, 0, 30, status="ok")), [])
-
-    def test_nothing_in_future(self):
-        self.assertEqual(self.build(run(4, 50, 90), now=60, minimum=0)[0].end, T0 + timedelta(minutes=60))
-        self.assertEqual(self.build(run(4, 70, 90), now=60, minimum=0), [])
+    def test_stale_samples_and_empty_are_not_current(self):
+        self.assertEqual(self.build([sample(4, 10)]), [])
+        self.assertEqual(self.build([]), [])
 
 
 class GanttNamesTests(unittest.TestCase):
@@ -158,30 +134,57 @@ class GanttNamesTests(unittest.TestCase):
         self.assertEqual([item[3] for item in place.call_args[0][2]], ["Haoyu"])
         self.assertGreater(path.stat().st_size, 0)
 
-    def test_render_unbooked_labels_and_legend(self):
-        now = datetime.now(timezone.utc)
-        uses = [
-            UnbookedUse(1, "liu03486", now - timedelta(hours=1), now),
-            UnbookedUse(7, "ghost", now - timedelta(hours=1), now),
-        ]
-        path = self.dir / "chart.png"
+    def render(self, reservations, unbooked, now, names=None):
         with mock.patch.object(gantt, "_place_labels") as place:
             render_gantt(
-                path, [reservation()], [0, 1], {}, now - timedelta(hours=2), 7200, now,
-                names={"liu03486": "Pengju"}, unbooked=uses,
+                self.dir / "chart.png", reservations, [0, 1, 2], {}, now - timedelta(hours=2),
+                48 * 3600, now, names=names, unbooked=unbooked,
             )
-        labels = place.call_args[0][2]
-        self.assertEqual([item[3] for item in labels], ["gong0098", "Pengju"])
-        self.assertEqual([item[4] for item in labels], [False, True])
-        figure_legend = [t.get_text() for t in place.call_args[0][1].get_legend().get_texts()]
-        self.assertEqual(figure_legend, ["exclusive", "shared", "no booking"])
+        figure, axes, labels = place.call_args[0]
+        return axes, labels
 
-    def test_render_without_unbooked_has_no_legend_entry(self):
+    def test_unbooked_block_is_fixed_length_full_height_and_centred(self):
+        import matplotlib.dates as mdates
+
         now = datetime.now(timezone.utc)
-        with mock.patch.object(gantt, "_place_labels") as place:
-            render_gantt(self.dir / "c.png", [reservation()], [0], {}, now - timedelta(hours=1), 7200, now)
-        texts = [t.get_text() for t in place.call_args[0][1].get_legend().get_texts()]
-        self.assertEqual(texts, ["exclusive", "shared"])
+        axes, labels = self.render(
+            [reservation()], [UnbookedUse(1, "liu03486")], now, {"liu03486": "Pengju"}
+        )
+        self.assertEqual([item[3] for item in labels], ["gong0098", "Pengju"])
+        left, width, centre, _ = labels[1]
+        self.assertAlmostEqual(left, mdates.date2num(now), places=4)
+        self.assertAlmostEqual(width * 86400, UNBOOKED_BLOCK_SECONDS, delta=1)
+        self.assertEqual(centre, 1)
+        patch = [p for p in axes.patches if p.get_linestyle() == "--"][0]
+        self.assertAlmostEqual(patch.get_height(), gantt.ROW_HEIGHT)
+        self.assertEqual([t.get_text() for t in axes.get_legend().get_texts()],
+                         ["exclusive", "shared", "no booking"])
+
+    def test_row_with_overlapping_booking_is_split(self):
+        now = datetime.now(timezone.utc)
+        axes, labels = self.render(
+            [reservation()], [UnbookedUse(0, "liu03486"), UnbookedUse(1, "x")], now
+        )
+        by_text = {item[3]: item for item in labels}
+        self.assertEqual(by_text["gong0098"][2], -gantt.SPLIT_OFFSET)
+        self.assertEqual(by_text["liu03486"][2], gantt.SPLIT_OFFSET)
+        self.assertEqual(by_text["x"][2], 1)
+        heights = sorted({round(p.get_height(), 3) for p in axes.patches})
+        self.assertIn(round(gantt.SPLIT_HEIGHT, 3), heights)
+
+    def test_booking_that_does_not_reach_now_keeps_full_row(self):
+        now = datetime.now(timezone.utc)
+        past = reservation()
+        past["start_at"] = (now - timedelta(hours=3)).isoformat()
+        past["end_at"] = (now - timedelta(hours=1)).isoformat()
+        _, labels = self.render([past], [UnbookedUse(0, "liu03486")], now)
+        self.assertEqual([item[2] for item in labels], [0, 0])
+
+    def test_no_unbooked_has_no_legend_entry(self):
+        now = datetime.now(timezone.utc)
+        axes, _ = self.render([reservation()], [], now)
+        self.assertEqual([t.get_text() for t in axes.get_legend().get_texts()],
+                         ["exclusive", "shared"])
 
     def test_cli_unreadable_usage_warns_and_still_renders(self):
         from bk.cli import main as cli_main
@@ -191,7 +194,7 @@ class GanttNamesTests(unittest.TestCase):
                "BK_GPU_SIM_FILE": str(self.dir / "missing-gpu-simulation.json")}
         stderr = io.StringIO()
         with mock.patch.dict(os.environ, env), mock.patch.object(
-            gantt, "load_unbooked_intervals", side_effect=PermissionError("denied")
+            gantt, "load_current_unbooked", side_effect=PermissionError("denied")
         ), contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli_main(["tl", "--png", str(out)]), 0)
         self.assertEqual(stderr.getvalue().count("warning: unbooked GPU use not drawn"), 1)

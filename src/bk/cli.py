@@ -5083,14 +5083,14 @@ def _status_command(
             raise ValueError(f"GPU IDs must be between 0 and {config.gpu_count - 1}")
 
     if timeline_only and args.png:
-        from .gantt import load_display_names, load_unbooked_intervals, render_gantt
+        from .gantt import load_display_names, load_current_unbooked, render_gantt
 
         names = load_display_names(Path(args.names)) if args.names else {}
         now = utc_now()
         # Show the last two hours too, so running bookings keep their start.
         chart_start = start - timedelta(hours=2) if args.start == "now" else start
         try:
-            unbooked = load_unbooked_intervals(config, chart_start, now)
+            unbooked = load_current_unbooked(config, now)
         except Exception as exc:  # unreadable usage data must not fail the chart
             print(f"warning: unbooked GPU use not drawn: {exc}", file=sys.stderr)
             unbooked = []

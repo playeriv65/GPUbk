@@ -221,11 +221,13 @@ label. `--names names.json` (valid only with `--png`) maps user names to display
 names, for example `{"gong0098": "Haoyu"}`; users not in the file keep their
 user name. The file must be a JSON object of non-empty strings, at most 64 KiB.
 
-`--png` also shows GPU use without a booking (monitor usage samples with status
-`unreserved` or `wrong-gpu`, every user, from the past up to now) as a hatched
-bar in the lower part of the GPU's row, labelled with the user's name and listed
-as "no booking" in the legend. A bar ends where a booking starts covering the
-process; spans under 10 minutes are not drawn. If the usage data cannot be read, the bars are omitted and a
+`--png` also shows current GPU use without a booking: users whose processes the
+monitor's latest sample marks `unreserved` or `wrong-gpu` on a GPU. Each such GPU
+gets a light-red block with a dashed red edge from now for 6 hours (the use has
+no known end), labelled with the user names and listed as "no booking" in the
+legend. If a booking on that row overlaps the block, the row is split: bookings
+on the top half, the block on the bottom half. Past unbooked use is not drawn.
+If the usage data cannot be read or is stale, the blocks are omitted and a
 warning is printed to stderr.
 
 Timeline cells have fixed width: `··` is free; `M1`-`M9` is total shared
