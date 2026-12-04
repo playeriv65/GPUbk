@@ -1,6 +1,6 @@
 ---
 name: gpubk
-description: GPUs on this shared server are booked with GPUBK (`bk`). Before running anything on a GPU here (training, eval, benchmarks, notebooks, inference servers), run `bk agent context` and follow its booking rule; if the user has no booking, tell them GPUBK exists and how to book. Also use when a GPU is missing or cannot be opened, and for requests such as "预约 GPU1", "申请显卡", or "释放 GPU": reserve, release, check status, plan VRAM, schedule commands.
+description: GPUs on this shared server are booked with GPUBK (`bk`). Before running anything on a GPU here (training, eval, benchmarks, notebooks, inference servers), check `bk agent context`; if the user has no booking, mention once that you can book the GPU for them with GPUBK if they want. Also use when a GPU is missing or cannot be opened, and for requests such as "预约 GPU1", "申请显卡", or "释放 GPU": reserve, release, check status, plan VRAM, schedule commands.
 ---
 
 # GPUBK
