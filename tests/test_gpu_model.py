@@ -147,6 +147,18 @@ class ModelFilterTests(unittest.TestCase):
         self.assertEqual(labels[2], "Small Workstation")
         self.assertEqual(short_model_labels({0: LARGE, 1: LARGE}), {0: LARGE, 1: LARGE})
 
+    def test_short_labels_keep_the_product_name(self):
+        server = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
+        max_q = "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition"
+        self.assertEqual(
+            short_model_labels({0: server, 1: max_q}),
+            {0: "PRO 6000 Server", 1: "PRO 6000 Max-Q"},
+        )
+        self.assertEqual(
+            short_model_labels({0: "NVIDIA A100-SXM4-80GB", 1: "NVIDIA H100 80GB HBM3"}),
+            {0: "A100-SXM4-80GB", 1: "H100 80GB HBM3"},
+        )
+
 
 class PausedTelemetryTests(unittest.TestCase):
     """Names come from the persisted identity, not from a live sample."""

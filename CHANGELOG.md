@@ -2,6 +2,13 @@
 
 All notable changes are documented here. The project follows Semantic Versioning once a public release is published.
 
+## Unreleased
+
+- `bk --as USER cancel` no longer tries to clean up that user's private job
+  specs, so the owner no longer sees a spurious cleanup warning.
+- `bk st` keeps the product name in the Model column ("PRO 6000 Server" and
+  "PRO 6000 Max-Q" instead of "Server" and "Max-Q Workstation").
+
 ## Laboratory fork - 2026-12-02
 
 - Let the broker owner act for another user with `bk --as USER` (status, book,

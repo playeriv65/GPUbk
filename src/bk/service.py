@@ -495,13 +495,18 @@ def submit_cancellation(
         operation_id,
     )
     transaction_warning = store.last_warning
-    try:
-        cleanup = cleanup_job_specs(config, store, actor)
-    except (BookingError, OSError, ValueError) as exc:
-        cleanup = JobSpecCleanupResult(
-            failed=1,
-            warnings=(f"private job spec cleanup failed: {exc}",),
-        )
+    if actor.uid != os.getuid():
+        # Acting for another user (bk --as): their private specs are cleaned
+        # by their own worker, never by this process.
+        cleanup = JobSpecCleanupResult()
+    else:
+        try:
+            cleanup = cleanup_job_specs(config, store, actor)
+        except (BookingError, OSError, ValueError) as exc:
+            cleanup = JobSpecCleanupResult(
+                failed=1,
+                warnings=(f"private job spec cleanup failed: {exc}",),
+            )
     warnings = [item for item in (transaction_warning, store.last_warning) if item]
     if cleanup.failed:
         detail = cleanup.warnings[0] if cleanup.warnings else "unknown cleanup error"

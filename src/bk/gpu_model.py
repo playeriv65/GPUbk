@@ -104,7 +104,13 @@ def apply_model_filter(
 
 
 def short_model_labels(names: Mapping[int, str]) -> Dict[int, str]:
-    """Drop the words shared by every known model so differing models stay legible."""
+    """Drop the words shared by every known model so differing models stay legible.
+
+    The shared head is trimmed only up to the product line: the model number
+    (the last shared word with a digit) and the word before it stay, so
+    "... PRO 6000 Blackwell Server Edition" becomes "PRO 6000 Server". "Max-Q" already
+    implies the workstation variant, so a following "Workstation" is dropped.
+    """
     words = {gpu: name.split() for gpu, name in names.items() if name}
     if len({tuple(item) for item in words.values()}) < 2:
         return {gpu: " ".join(item) for gpu, item in words.items()}
@@ -114,11 +120,21 @@ def short_model_labels(names: Mapping[int, str]) -> Dict[int, str]:
         {item[head] for item in rows}
     ) == 1:
         head += 1
+    numbered = [i for i, word in enumerate(rows[0][:head]) if _has_digit(word)]
+    product = rows[0][max(numbered[-1] - 1, 0) : numbered[-1] + 1] if numbered else []
     tail = 0
     while all(len(item) > head + tail + 1 for item in rows) and len(
         {item[-1 - tail] for item in rows}
     ) == 1:
         tail += 1
-    return {
-        gpu: " ".join(item[head : len(item) - tail]) for gpu, item in words.items()
-    }
+    labels: Dict[int, str] = {}
+    for gpu, item in words.items():
+        kept = product + item[head : len(item) - tail]
+        if len(kept) > 1 and kept[-1] == "Workstation" and kept[-2] == "Max-Q":
+            kept = kept[:-1]
+        labels[gpu] = " ".join(kept)
+    return labels
+
+
+def _has_digit(word: str) -> bool:
+    return any(char.isdigit() for char in word)

@@ -1138,6 +1138,36 @@ class AgentServiceTests(unittest.TestCase):
         self.assertEqual(cancelled.cleanup.failed, 0)
         self.assertFalse(path.exists())
 
+    def test_cancellation_for_another_uid_skips_private_cleanup(self):
+        actor = Actor(os.getuid() + 1, "other")
+        config = Config(
+            data_dir=self.data_dir,
+            gpu_count=2,
+            max_shared_users=2,
+            job_log_dir=Path(self.tmp.name) / "private-jobs",
+        )
+        reservation = submit_booking(
+            config,
+            self.store,
+            actor,
+            count=1,
+            duration_seconds=30 * 60,
+            start_at=self.start,
+            mode=MODE_SHARED,
+            allow_queue=False,
+            advice=self.advice,
+        ).result.reservation
+
+        with mock.patch("bk.service.cleanup_job_specs") as cleanup:
+            cancelled = submit_cancellation(
+                config, self.store, actor, reservation["id"]
+            )
+
+        cleanup.assert_not_called()
+        self.assertEqual(cancelled.reservation["status"], "cancelled")
+        self.assertEqual(cancelled.cleanup.failed, 0)
+        self.assertIsNone(self.store.last_warning)
+
     def test_cancellation_stays_successful_when_private_cleanup_is_unsafe(self):
         actor = Actor(os.getuid(), "current")
         config = Config(
