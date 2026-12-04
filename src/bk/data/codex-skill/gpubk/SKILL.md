@@ -15,9 +15,8 @@ agent and session of that user.
 
 - `manual` (default): book only when the user asks you to; a plain request such as
   "帮我订 GPU 3 两小时" counts. When a task needs a GPU and the user has no active
-  booking, do not book. Tell the user how to book: claim in the lab Slack channel as
-  usual, run `bk 1 4h -g N` or `bk t` in a terminal, or ask you to book. Suggest a concrete
-  command for a GPU that `bk g` shows as usable now, then wait.
+  booking, do not book; mention once that you can book it with GPUBK if they want,
+  then wait.
 - `auto`: book on your own when the task needs a GPU, then tell the user what you booked.
 
 An explicit user request to book, extend, or release always authorizes that operation in
@@ -25,9 +24,7 @@ either mode. Change the mode only when the user says so (for example "以后你�
 `bk agent booking auto`; "别自己订了" → `bk agent booking manual`); never switch it to
 make your own work easier. When you switch it at the user's request, tell the user what
 changes from now on (`auto`: you book whenever a task needs a GPU and report it; `manual`:
-you only suggest commands unless asked) and how to switch back. In `manual` mode, mention
-once per conversation: "If you run `bk agent booking auto`, I will book GPUs myself when a
-task needs one and tell you what I booked."
+you book only when asked) and how to switch back.
 
 ## Interpret The User's Request
 

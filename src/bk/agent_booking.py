@@ -20,9 +20,9 @@ MAX_SETTINGS_BYTES = 4096
 # One sentence per mode; context, help and the skill all point at these.
 AGENT_BOOKING_RULES = {
     AGENT_BOOKING_MANUAL: (
-        "Book GPUs only when the user asks you to; otherwise tell the user how to "
-        "book (Slack claim, `bk` in a terminal, or asking you) and suggest a "
-        "command, then wait."
+        "Book GPUs only when the user asks you to. If a task needs a GPU and the "
+        "user has no booking, mention once that you can book it with GPUBK if they "
+        "want, then wait."
     ),
     AGENT_BOOKING_AUTO: (
         "The user allows you to book GPUs on your own when a task needs one; "
@@ -38,8 +38,7 @@ AGENT_BOOKING_SWITCH = {
     ),
     AGENT_BOOKING_MANUAL: (
         "To make agents book only on request again, the user runs "
-        "`bk agent booking manual`; agents then only suggest commands unless the "
-        "user asks them to book."
+        "`bk agent booking manual`; agents then book only when the user asks."
     ),
 }
 

@@ -685,9 +685,8 @@ bk agent cancel 6e957ef1 --compact
 
 By default coding agents do not book GPUs on their own. In `manual` mode an agent
 books only when you ask it to ("book GPU 3 for two hours" counts); when a task
-needs a GPU and you have no active booking, it tells you how to book (claim in
-the lab Slack channel, `bk 1 4h -g N` or `bk t` in a terminal, or ask the agent)
-and suggests a command for a GPU that `bk g` shows as usable now, then waits.
+needs a GPU and you have no active booking, it mentions once that it can book
+one for you with GPUBK, then waits.
 In `auto` mode it books when a task needs a GPU and tells you what it booked.
 
 ```bash

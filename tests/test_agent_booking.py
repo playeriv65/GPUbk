@@ -61,7 +61,7 @@ class AgentBookingTests(unittest.TestCase):
         self.assertEqual(auto["rule"], AGENT_BOOKING_RULES["auto"])
         self.assertEqual(auto["change"], AGENT_BOOKING_SWITCH["manual"])
         self.assertEqual(auto["switch_command"], "bk agent booking manual")
-        self.assertIn("agents then only suggest commands", auto["change"])
+        self.assertIn("agents then book only when the user asks", auto["change"])
         self.assertIn("book a GPU whenever a task needs one", manual["change"])
 
     def test_each_uid_uses_its_own_config_directory(self):
@@ -100,7 +100,7 @@ class AgentBookingTests(unittest.TestCase):
         text = skill_text()
         self.assertIn("agent_booking", text)
         self.assertIn("bk agent booking auto", text)
-        self.assertIn("I will book GPUs myself", text)
+        self.assertIn("mention once that you can book it with GPUBK", text)
         self.assertNotIn("10 minutes", text)
 
 
