@@ -129,7 +129,7 @@ contain the independently managed single-host configuration.
   explicit `bk cluster -h` remains available for setup.
 - `bk cluster` shows reachable nodes, current reservations, and GPU availability.
 - `bk c rec 2 1h` compares legal placements on every enabled node.
-- `bk c 2 1h` submits to the node with the earliest legal start; `bk c x 2 1h`
+- `bk c 2 1h` submits to the best node for a start now (`--queue`: the node with the earliest legal start); `bk c x 2 1h`
   requests exclusive mode. The longer `bk cluster book ...` form remains valid. A
   reservation never spans hosts.
 - `-t/--at` accepts the same local-friendly exact times as single-host booking. The
@@ -291,7 +291,7 @@ identity and avoids creating a second writer.
   unresolved with its operation ID; the client does not guess or submit elsewhere and
   tells the user to retry against the original `@NODE` only.
 - Clock skew is reported. Exact starts are rejected when node clocks differ beyond
-  policy. Implicit earliest-slot requests compare node-reported waiting durations,
+  policy. `--queue` requests compare node-reported waiting durations,
   so a fixed clock offset does not by itself change the selected node.
 - Cluster configuration or identity-map errors fail closed for cluster commands and
   never break ordinary local booking.

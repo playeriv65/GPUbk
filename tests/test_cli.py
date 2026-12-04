@@ -796,6 +796,87 @@ class CliTests(unittest.TestCase):
             self.assertEqual(shared_ledger["reservations"][0]["mode"], "shared")
             self.assertEqual(exclusive_ledger["reservations"][0]["mode"], "exclusive")
 
+    def test_no_start_on_a_busy_gpu_is_a_conflict_and_creates_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            blocker = self.run_bk(["x", "1", "1h", "--gpu", "0"], data_dir)
+            self.assertEqual(blocker.returncode, 0, blocker.stderr)
+            denied = self.run_bk(["x", "1", "30m", "--gpu", "0", "--json"], data_dir)
+
+            self.assertEqual(denied.returncode, 2)
+            self.assertIn("nearest available", denied.stdout + denied.stderr)
+            ledger = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(ledger["reservations"]), 1)
+
+    def test_no_start_on_a_free_gpu_starts_now(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            before = datetime.now(timezone.utc)
+            result = self.run_bk(["x", "1", "30m", "--gpu", "0", "--json"], data_dir)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["status"], "created")
+            start = datetime.fromisoformat(
+                payload["reservation"]["start_at"].replace("Z", "+00:00")
+            )
+            self.assertLessEqual(start, datetime.now(timezone.utc))
+            self.assertGreater(start, before - timedelta(minutes=5, seconds=1))
+
+    def test_queue_flag_takes_the_earliest_slot_when_busy_now(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            blocker = self.run_bk(["x", "1", "1h", "--gpu", "0", "--json"], data_dir)
+            queued = self.run_bk(
+                ["x", "1", "30m", "--gpu", "0", "--queue", "--json"], data_dir
+            )
+
+            self.assertEqual(queued.returncode, 0, queued.stderr)
+            payload = json.loads(queued.stdout)
+            self.assertEqual(payload["status"], "queued")
+            self.assertEqual(
+                payload["reservation"]["start_at"],
+                json.loads(blocker.stdout)["reservation"]["end_at"],
+            )
+
+    def test_queue_flag_conflicts_with_an_explicit_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_bk(["1", "30m", "--queue", "-t", "+1h"], Path(tmp))
+
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse((Path(tmp) / "ledger.json").exists())
+
+    def test_explicit_future_start_is_exact_and_a_busy_exact_start_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            first = self.run_bk(["x", "1", "30m", "--gpu", "0", "-t", "+1h", "--json"], data_dir)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(json.loads(first.stdout)["status"], "created")
+            clash = self.run_bk(["x", "1", "15m", "--gpu", "0", "-t", "+1h"], data_dir)
+
+            self.assertNotEqual(clash.returncode, 0)
+            self.assertIn("nearest available", clash.stderr)
+            ledger = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(ledger["reservations"]), 1)
+
+    def test_agent_recommend_without_start_is_now_and_queue_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            self.run_bk(["x", "1", "1h", "--gpu", "0"], data_dir)
+            busy = self.run_bk(
+                ["agent", "recommend", "1", "30m", "--mode", "x", "--gpu", "0", "--compact"],
+                data_dir,
+            )
+            queued = self.run_bk(
+                ["agent", "recommend", "1", "30m", "--mode", "x", "--gpu", "0", "--queue", "--compact"],
+                data_dir,
+            )
+
+            self.assertEqual(busy.returncode, 3, busy.stderr)
+            self.assertFalse(json.loads(busy.stdout)["available"])
+            self.assertEqual(queued.returncode, 0, queued.stderr)
+            self.assertTrue(json.loads(queued.stdout)["available"])
+
     def test_implicit_now_shared_request_overlaps_until_record_capacity_then_queues(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
@@ -831,7 +912,7 @@ class CliTests(unittest.TestCase):
             first = self.run_bk(["1", "30m", "--gpu", "0"], data_dir)
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertIn("created:", first.stdout)
-            second = self.run_bk(["1", "30m", "--gpu", "0"], data_dir)
+            second = self.run_bk(["1", "30m", "--gpu", "0", "--queue"], data_dir)
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertIn("queued:", second.stdout)
             ledger = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))
@@ -1881,7 +1962,7 @@ class CliTests(unittest.TestCase):
                 env,
             )
             remaining = self.run_bk(["1", "30m", "--gpu", "0", "-q"], data_dir, env)
-            queued = self.run_bk(["1", "30m", "--gpu", "0", "-q"], data_dir, env)
+            queued = self.run_bk(["1", "30m", "--gpu", "0", "-q", "--queue"], data_dir, env)
 
             self.assertEqual(weighted.returncode, 0, weighted.stderr)
             self.assertEqual(remaining.returncode, 0, remaining.stderr)
@@ -2561,7 +2642,7 @@ class CliTests(unittest.TestCase):
             data_dir = Path(tmp)
             blocker = self.run_bk(["1", "30m", "--share", "2"], data_dir)
             result = self.run_bk(
-                ["run", "1", "30m", "--", sys.executable, "-c", "print('later')"],
+                ["run", "1", "30m", "--queue", "--", sys.executable, "-c", "print('later')"],
                 data_dir,
             )
 

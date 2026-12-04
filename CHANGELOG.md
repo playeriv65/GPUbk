@@ -4,6 +4,14 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- A booking without a start now means "from now": `bk`, `bk x/s/run/p`, the guided
+  prompt, `bk agent recommend`, `bk cluster book`, and the MCP tools start in the
+  current slice, and a busy GPU is a conflict (exit 2, `nearest available: ...`)
+  instead of being silently queued to the earliest free slot. Earliest-slot
+  queueing is opt-in with the new `--queue` flag (MCP `queue=true`, guided start
+  `queue`), which cannot be combined with `-t/--at/--start`. Explicit starts are
+  unchanged. The decision lives in `resolve_booking_start` (`service.py`).
+
 - Booking a GPU on which another user is running right now without a booking
   succeeds and says so: after the `created:` line the CLI prints one line per
   GPU ("note: carol01 is running on GPU 5 right now without a booking; your

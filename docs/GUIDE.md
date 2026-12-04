@@ -83,7 +83,8 @@ bk login             # current and next reservation, without GPU probing
 bk g                 # GPU you can use now, or one read-only suggestion
 bk g 4               # inspect a simultaneous four-GPU set without booking it
 bk slots 1 30m       # preview choices, no write
-bk 1 30m             # book the earliest suitable shared GPU
+bk 1 30m             # book a shared GPU starting now
+bk 1 30m --queue     # start at the earliest slot that fits
 bk st                # check live state
 bk l                 # list your reservations
 bk e 1               # guided edit with input recovery
@@ -137,7 +138,7 @@ dynamic; `-g` or `-e` can explicitly pin or exclude devices.
 bk preset save train 2 4h 12g -s 2   # 2 GPUs, 2 shared slots, 12 GiB/GPU
 bk preset save debug 1 30m -x -g 0    # exclusive, fixed GPU 0
 bk p                                  # list presets
-bk p train                            # book the earliest legal train slot
+bk p train                            # book the preset starting now (add --queue to wait)
 bk preset delete train
 ```
 
@@ -175,8 +176,10 @@ Scheduling rules are intentionally small:
 - Start times and durations use the server's configured booking boundary.
 - Reservations cannot end beyond the administrator's future-booking horizon
   (30 days by default) or overlap an administrator blackout window.
-- Without `--at` or `--start`, GPUBK starts in the active booking interval when possible
-  (`12:41` starts at `12:40`) and prints `queued:` when it must start later.
+- Without `--at` or `--start`, the booking starts now, in the active booking interval
+  (`12:41` starts at `12:40`); if the GPUs are taken it fails with a conflict and a
+  `nearest available` hint. `--queue` starts at the earliest slot where the request fits
+  and prints `queued:` when that is later; it cannot be combined with `--at` or `--start`.
 - `--at` accepts `+30m`, `20:00`, `tomorrow 09:00`, or `07-13 20:00`.
   `--start` keeps exact ISO 8601 input for scripts and Agents. Either is exact;
   a conflict returns an error instead of silently moving the reservation.
@@ -311,7 +314,7 @@ Put the command after `--`:
 
 ```bash
 bk run -- python train.py              # run on an active reservation now
-bk run 1 30m -- python train.py        # book the earliest GPU and run now/later
+bk run 1 30m -- python train.py        # book a GPU from now and run (add --queue to wait for a slot)
 bk run 1 30m --exclude 2,3 -- COMMAND  # avoid selected GPUs
 bk 2 1h30m --mem 12g -- python train.py --config exp.yaml
 bk j                    # list scheduled jobs
@@ -862,7 +865,7 @@ bk c check
 bk c check --jobs       # additionally require this user's worker on every node
 bk c rec 1 30m
 bk c 1 30m -j
-bk c x 1 30m          # exclusive, earliest node
+bk c x 1 30m          # exclusive, from now on the best node (--queue: earliest)
 bk c 1 30m -t "tomorrow 9"  # exact friendly local start
 bk c 1 2h -- python /absolute/path/train.py
 ```

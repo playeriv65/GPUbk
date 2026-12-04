@@ -29,6 +29,7 @@ from .service import (
     build_agent_context,
     public_reservation,
     recommend_booking,
+    resolve_booking_start,
     submit_booking,
     submit_cancellation,
     submit_edit,
@@ -76,8 +77,12 @@ class BkMcpBackend:
         share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
+        queue: bool = False,
     ) -> dict:
         normalized_mode = _normalize_mode(mode) if mode is not None else None
+        start_at, allow_queue = resolve_booking_start(
+            parse_start(start) if start else None, queue, self.config.slot_minutes
+        )
         return recommend_booking(
             self.config,
             self.store,
@@ -86,7 +91,7 @@ class BkMcpBackend:
             host_memory_mb=host_memory_mb,
             count=count,
             duration_seconds=parse_duration_seconds(duration),
-            start_at=parse_start(start or "now"),
+            start_at=start_at,
             mode=normalized_mode,
             preferred_gpus=gpus,
             excluded_gpus=exclude_gpus,
@@ -95,7 +100,7 @@ class BkMcpBackend:
             if expected_memory
             else None,
             share_units=_mcp_share_units(self.config, normalized_mode, share),
-            allow_queue=start is None,
+            allow_queue=allow_queue,
         )
 
     def book(
@@ -114,10 +119,14 @@ class BkMcpBackend:
         share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
+        queue: bool = False,
     ) -> dict:
         if not operation_id:
             raise BookingError("operation_id is required for retry-safe MCP writes")
         normalized_mode = _normalize_mode(mode) if mode is not None else None
+        start_at, allow_queue = resolve_booking_start(
+            parse_start(start) if start else None, queue, self.config.slot_minutes
+        )
         submission = submit_booking(
             self.config,
             self.store,
@@ -126,7 +135,7 @@ class BkMcpBackend:
             host_memory_mb=host_memory_mb,
             count=count,
             duration_seconds=parse_duration_seconds(duration),
-            start_at=parse_start(start or "now"),
+            start_at=start_at,
             mode=normalized_mode,
             preferred_gpus=gpus,
             excluded_gpus=exclude_gpus,
@@ -135,7 +144,7 @@ class BkMcpBackend:
             if expected_memory
             else None,
             share_units=_mcp_share_units(self.config, normalized_mode, share),
-            allow_queue=start is None,
+            allow_queue=allow_queue,
             operation_id=operation_id,
             command_argv=command,
             working_directory=working_directory,
@@ -433,11 +442,13 @@ def create_mcp_server(
         share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
+        queue: bool = False,
     ) -> dict[str, object]:
-        """Read-only recommendation. Omit start to allow earliest-slot queueing; explicit start is exact."""
+        """Read-only recommendation. Omit start for now (exact); queue=true allows the earliest slot that fits."""
         return api.recommend(
             host_cpus=host_cpus,
             host_memory_mb=host_memory_mb,
+            queue=queue,
             count=count,
             duration=duration,
             mode=mode,
@@ -465,11 +476,15 @@ def create_mcp_server(
         share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
+        queue: bool = False,
     ) -> dict[str, object]:
-        """Create an idempotent booking as this MCP process UID; optionally attach an argv command."""
+        """Create an idempotent booking as this MCP process UID; optionally attach an argv command.
+
+        Omit start for now: a busy GPU is a conflict. queue=true takes the earliest slot that fits."""
         return api.book(
             host_cpus=host_cpus,
             host_memory_mb=host_memory_mb,
+            queue=queue,
             count=count,
             duration=duration,
             operation_id=operation_id,
@@ -594,8 +609,9 @@ def create_mcp_server(
             model: Optional[str] = None,
             expected_memory: Optional[str] = None,
             share: Optional[int] = None,
+            queue: bool = False,
         ) -> dict[str, object]:
-            """Rank nodes for one-host placement; an explicit ISO start is exact."""
+            """Rank nodes for one-host placement; no start means now, an explicit ISO start is exact, queue=true allows the earliest slot."""
             return cluster_api.recommend(
                 count=count,
                 duration=duration,
@@ -606,6 +622,7 @@ def create_mcp_server(
                 model=model,
                 expected_memory=expected_memory,
                 share=share,
+                queue=queue,
             )
 
         @mcp.tool(annotations=idempotent_write, structured_output=True)
@@ -621,6 +638,7 @@ def create_mcp_server(
             expected_memory: Optional[str] = None,
             share: Optional[int] = None,
             command: Optional[List[str]] = None,
+            queue: bool = False,
         ) -> dict[str, object]:
             """Idempotently place one booking on one cluster node as this process UID."""
             return cluster_api.book(
@@ -635,6 +653,7 @@ def create_mcp_server(
                 expected_memory=expected_memory,
                 share=share,
                 command=command,
+                queue=queue,
             )
 
         @mcp.tool(annotations=read_only, structured_output=True)

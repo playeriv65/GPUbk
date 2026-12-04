@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Sequence
 
 from . import __version__
@@ -101,6 +101,28 @@ class BookingSubmission:
 class CancellationSubmission:
     reservation: dict
     cleanup: JobSpecCleanupResult
+
+
+def resolve_booking_start(
+    start_at: Optional[datetime],
+    queue: bool,
+    slot_minutes: int,
+    now: Optional[datetime] = None,
+) -> tuple[datetime, bool]:
+    """Return (start, allow_queue) for a new booking; the one place that decides it.
+
+    Without a start the request means "from now": the current slice, exact, so a
+    busy GPU is a conflict. Earliest-slot queueing happens only when asked for
+    explicitly with ``queue``; an explicit start is always exact.
+    """
+    if start_at is not None and queue:
+        raise BookingError("an explicit start and queueing are mutually exclusive")
+    if start_at is not None:
+        return start_at, False
+    current = (now or utc_now()).astimezone(timezone.utc)
+    if queue:
+        return current, True
+    return floor_to_slot(current, slot_minutes), False
 
 
 def submit_booking(

@@ -88,6 +88,7 @@ from .service import (
     public_reservation,
     recommend_booking,
     resolve_booking_mode,
+    resolve_booking_start,
     scheduled_job_worker_warning,
     submit_booking,
     submit_cancellation,
@@ -749,12 +750,17 @@ def _book_command(
     start_group = parser.add_mutually_exclusive_group()
     start_group.add_argument(
         "--start",
-        help="exact ISO time, e.g. 2030-01-01T20:00:00+08:00; omitted means now with queueing",
+        help="exact ISO time, e.g. 2030-01-01T20:00:00+08:00; omitted means now (a busy GPU is a conflict)",
     )
     start_group.add_argument(
         "-t",
         "--at",
         help="exact local-friendly time: +30m, 20:00, 'tomorrow 09:00', or 07-13 20:00",
+    )
+    start_group.add_argument(
+        "--queue",
+        action="store_true",
+        help="start at the earliest slot where the request fits instead of failing when busy now",
     )
     gpu_group = parser.add_mutually_exclusive_group()
     gpu_group.add_argument(
@@ -806,12 +812,14 @@ def _book_command(
     expected_memory_mb = parse_memory_mb(memory_value) if memory_value else None
     share_units = _share_units_from_args(args, config, mode)
     duration_seconds = parse_duration_seconds(args.duration)
+    explicit_start = None
     if args.at is not None:
-        start_at = parse_friendly_start(args.at, slot_minutes=config.slot_minutes)
+        explicit_start = parse_friendly_start(args.at, slot_minutes=config.slot_minutes)
     elif args.start is not None:
-        start_at = parse_start(args.start)
-    else:
-        start_at = utc_now()
+        explicit_start = parse_start(args.start)
+    start_at, allow_queue = resolve_booking_start(
+        explicit_start, args.queue, config.slot_minutes
+    )
     actor = _current_actor()
     submission = submit_booking(
         config,
@@ -827,7 +835,7 @@ def _book_command(
         preferred_gpus=preferred,
         excluded_gpus=excluded,
         model=args.model,
-        allow_queue=args.start is None and args.at is None,
+        allow_queue=allow_queue,
         operation_id=args.op_id,
         command_argv=command_argv,
         working_directory=os.getcwd() if command_argv is not None else None,
@@ -1833,7 +1841,12 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     )
     recommend_parser.add_argument(
         "--start",
-        help="exact ISO start, e.g. 2030-01-01T20:00:00+08:00; omitted means earliest slot",
+        help="exact ISO start, e.g. 2030-01-01T20:00:00+08:00; omitted means now",
+    )
+    recommend_parser.add_argument(
+        "--queue",
+        action="store_true",
+        help="allow the earliest slot where the request fits; conflicts with --start",
     )
     recommend_gpu = recommend_parser.add_mutually_exclusive_group()
     recommend_gpu.add_argument("--gpu", help="fixed comma-separated GPU indexes")
@@ -1903,6 +1916,11 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 else MODE_SHARED
             )
             mode = resolve_booking_mode(config, explicit_mode, args.share)
+            start_at, allow_queue = resolve_booking_start(
+                parse_start(args.start) if args.start else None,
+                args.queue,
+                config.slot_minutes,
+            )
             payload = recommend_booking(
                 config,
                 store,
@@ -1911,7 +1929,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 host_memory_mb=parse_memory_mb(args.ram) if args.ram else None,
                 count=args.count,
                 duration_seconds=parse_duration_seconds(args.duration),
-                start_at=parse_start(args.start or "now"),
+                start_at=start_at,
                 mode=mode,
                 preferred_gpus=_parse_gpu_list(args.gpu) if args.gpu else None,
                 excluded_gpus=(
@@ -1922,7 +1940,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 model=args.model,
                 expected_memory_mb=parse_memory_mb(args.mem) if args.mem else None,
                 share_units=_share_units_from_args(args, config, mode),
-                allow_queue=args.start is None,
+                allow_queue=allow_queue,
             )
             compact = args.compact
             exit_code = 0 if payload["available"] else 3
@@ -2791,7 +2809,7 @@ def _guided_booking_fields(
         ),
         (
             "start",
-            lambda _values: "start [now, +30m, 9, 21, 9am, t 9, 07-13 20:00] (now): ",
+            lambda _values: "start [now, queue, +30m, 9, 21, 9am, t 9, 07-13 20:00] (now): ",
             lambda raw, _values: _guided_start(raw, config.slot_minutes),
         ),
         (
@@ -3138,9 +3156,10 @@ def _guided_duration(
 
 def _guided_start(raw: str, slot_minutes: int) -> tuple[datetime, bool]:
     value = raw or "now"
-    return (
-        parse_friendly_start(value, slot_minutes=slot_minutes),
-        value.lower() == "now",
+    if value.lower() == "queue":
+        return resolve_booking_start(None, True, slot_minutes)
+    return resolve_booking_start(
+        parse_friendly_start(value, slot_minutes=slot_minutes), False, slot_minutes
     )
 
 
@@ -4881,9 +4900,10 @@ START HERE
   bk tutorial --tui              open the visual TUI tour
 
 BOOK
-  bk 2 1h                        earliest shared slot
+  bk 2 1h                        shared slot starting now
   bk book 2 1h                   explicit alias for the same booking
-  bk x 1 1h                      earliest exclusive slot
+  bk x 1 1h                      exclusive slot starting now
+  bk 2 1h --queue                earliest slot that fits
   bk 1 1h -g 3 -m 12g            choose GPU and expected VRAM
   bk 1 1h -s 2                    reserve two integer shared slots
   bk 1 1h -t +30m                 exact friendly local time
@@ -4945,7 +4965,7 @@ AUTOMATION
 
 TIME AND POLICY
   Duration: 30m, 1h30m, 1d; align to the configured slice (default 5m).
-  No start: try now, then queue to the earliest valid slot.
+  No start: from now; busy is a conflict. --queue: earliest slot.
   Future bookings stop at the administrator horizon (default 30 days).
   Blackouts are rejected or skipped by automatic queueing.
   Common flags: -g GPU, -e EXCLUDED, -m VRAM, -s SLOTS, -t TIME.

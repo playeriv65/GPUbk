@@ -168,16 +168,17 @@ never treat names or contact fields as authorization evidence.
 
 ## Plan A Reservation
 
-1. Determine GPU count, duration, shared/exclusive mode, earliest or exact start, expected VRAM per GPU, requested shared capacity, and any user-requested GPU exclusions.
+1. Determine GPU count, duration, shared/exclusive mode, exact start or `--queue`, expected VRAM per GPU, requested shared capacity, and any user-requested GPU exclusions.
 2. For shared work, ask for expected VRAM and an integer slot request when they materially affect placement. Read `shared_capacity_units_per_gpu`, report current use, and pass `share=3` to request three slots on a four-slot server.
 3. If expected VRAM is unknown, state that GPUBK derives it from the requested slots. Shared slots constrain admission; they do not physically enforce GPU compute bandwidth without MIG/MPS.
 4. Inspect context immediately before recommending. Current processes can change quickly. Never
    select `policy.disabled_gpus`; administrator priority tiers break otherwise-equivalent ties and
    never justify moving a booking to a later start. Respect `booking_horizon_days` and every
    reason-labelled `booking_blackouts` interval; do not suggest bypassing administrator policy.
-5. Run a read-only recommendation. Explain queued start, selected GPUs, confidence, live-busy warnings, and projected memory headroom.
+5. Run a read-only recommendation. "Use GPU N for X hours" means from now: omit the start. A busy GPU then fails with a conflict (exit 2, `nearest available: ...`); report it, and do not retry with `--queue` or a later start unless the user asks to wait for the earliest slot. Explain queued start, selected GPUs, confidence, live-busy warnings, and projected memory headroom.
 6. Treat explicit start as exact. It may use the active slice boundary or a future boundary,
-   never an older historical slice. Do not silently convert it to queueing.
+   never an older historical slice. Neither an omitted nor an explicit start is ever converted to
+   queueing; only `--queue` (`queue=true`) requests the earliest slot that fits.
 7. Let GPUBK enforce conflicts and memory limits. Never infer that an unsafe placement is acceptable.
 8. When the user asks for a specific GPU that `bk g` marks "busy now, not suggested" because another
    user runs there without a booking, book it anyway: the booking is valid and stands. Do not refuse
@@ -219,7 +220,7 @@ NVML device cannot be bound safely.
 
 - `created`: reservation starts at the returned time.
 - `updated`: the approved edit was applied.
-- `queued`: reservation was moved to the earliest legal future slot because start was implicit.
+- `queued`: reservation was moved to the earliest legal future slot because `--queue` was requested.
 - `exists`: the operation ID was already applied; treat this as idempotent success. Check worker
   state separately before promising that a scheduled command remains launchable.
 - JSON exit `2`: invalid request or write conflict. Inspect `error.message`.

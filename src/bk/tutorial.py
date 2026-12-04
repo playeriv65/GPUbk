@@ -43,7 +43,8 @@ def tutorial_pages(config) -> tuple[TutorialPage, ...]:
             "Book a GPU",
             f"Shared is the default. This server books in {slice_text} intervals.",
             (
-                ("bk 1 30m", "book one GPU at the earliest suitable time"),
+                ("bk 1 30m", "book one GPU starting now"),
+                ("bk 1 30m --queue", "start at the earliest slot that fits"),
                 (
                     f"bk {multi_gpu_count} 1h30m --mem 12g",
                     "declare expected VRAM separately for every GPU",
@@ -57,7 +58,7 @@ def tutorial_pages(config) -> tuple[TutorialPage, ...]:
         ),
         TutorialPage(
             "Choose time and sharing",
-            "Omit a start time to queue automatically; an explicit time never moves.",
+            "Omit a start time to start now (a busy GPU is a conflict); --queue takes the earliest slot.",
             (
                 ("bk 1 1h --at +30m", "start exactly 30 minutes from now"),
                 ("bk 1 1h --at 20:00", "use local wall-clock time"),

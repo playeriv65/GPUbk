@@ -119,6 +119,7 @@ class LabBrokerIntegrationTests(unittest.TestCase):
                             "recommend",
                             "1",
                             "1h",
+                            "--queue",
                             "--gpu",
                             "0",
                             "--mem",

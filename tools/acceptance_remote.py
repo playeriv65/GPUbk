@@ -742,11 +742,11 @@ def run_isolated_checks(
     del conflict
 
     queued = report.command(
-        "scheduler.implicit-exclusive-queue",
-        [*staged_bk, "x", "1", "10m", "--gpu", str(gpu), "--json"],
+        "scheduler.queue-exclusive",
+        [*staged_bk, "x", "1", "10m", "--gpu", str(gpu), "--queue", "--json"],
         env=scheduler_env,
-        success="implicit exclusive request found a queueable future slot",
-        failure="implicit exclusive request could not queue",
+        success="--queue exclusive request found a queueable future slot",
+        failure="--queue exclusive request could not queue",
     )
     queued_payload = parse_json_output(queued)
     queued_reservation = (

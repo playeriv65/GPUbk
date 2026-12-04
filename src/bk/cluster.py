@@ -101,6 +101,7 @@ class ClusterBookingIntent:
     duration: str
     mode: str
     start: Optional[str]
+    queue: bool
     gpu: Optional[str]
     exclude_gpu: Optional[str]
     model: Optional[str]
@@ -122,6 +123,7 @@ class ClusterBookingIntent:
             duration=args.duration,
             mode="exclusive" if args.mode in {"x", "exclusive"} else "shared",
             start=_normalized_cluster_start(args),
+            queue=args.queue,
             gpu=args.gpu,
             exclude_gpu=args.exclude_gpu,
             model=args.model,
@@ -1097,6 +1099,8 @@ def _append_cluster_booking_options(
     compact: bool = False,
 ) -> list[str]:
     result = list(argv)
+    if intent.queue:
+        result.append("--queue")
     for flag, value in (
         ("--start", intent.start),
         ("--gpu", intent.gpu),
@@ -1203,7 +1207,7 @@ def _recommendation_request_error(
         "count": intent.count,
         "duration_seconds": duration_seconds,
         "mode": intent.mode,
-        "allow_queue": intent.start is None,
+        "allow_queue": intent.queue,
     }
     if any(request.get(key) != value for key, value in expected.items()):
         return "recommendation request echo does not match this request"
@@ -2244,12 +2248,17 @@ def _cluster_booking_parser(prog: str) -> argparse.ArgumentParser:
     start = parser.add_mutually_exclusive_group()
     start.add_argument(
         "--start",
-        help="exact ISO start; omitted means earliest on each node",
+        help="exact ISO start; omitted means now (a busy GPU is a conflict)",
     )
     start.add_argument(
         "-t",
         "--at",
         help="exact local-friendly start: +30m, 20:00, 'tomorrow 09:00', or 07-13 20:00",
+    )
+    start.add_argument(
+        "--queue",
+        action="store_true",
+        help="start at the earliest slot where the request fits",
     )
     placement = parser.add_mutually_exclusive_group()
     placement.add_argument("-g", "--gpu")

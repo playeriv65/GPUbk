@@ -105,9 +105,22 @@ class McpBackendTests(unittest.TestCase):
 
         self.assertEqual(self.store.load()["reservations"], [])
 
+    def test_booking_without_start_conflicts_when_busy_and_queue_is_opt_in(self):
+        self.backend.book(1, "1h", "mcp-busy-1", mode="exclusive", gpus=[0])
+
+        with self.assertRaisesRegex(BookingError, "nearest available"):
+            self.backend.book(1, "30m", "mcp-busy-2", mode="exclusive", gpus=[0])
+        self.assertEqual(len(self.store.load()["reservations"]), 1)
+        queued = self.backend.book(
+            1, "30m", "mcp-busy-3", mode="exclusive", gpus=[0], queue=True
+        )
+
+        self.assertEqual(queued["status"], "queued")
+        self.assertEqual(len(self.store.load()["reservations"]), 2)
+
     def test_weighted_share_is_available_to_mcp_clients(self):
         first = self.backend.book(1, "30m", "mcp-weighted-1", gpus=[0], share=2)
-        second = self.backend.book(1, "30m", "mcp-weighted-2", gpus=[0])
+        second = self.backend.book(1, "30m", "mcp-weighted-2", gpus=[0], queue=True)
 
         self.assertEqual(first["reservation"]["share_units_per_gpu"], 2)
         self.assertEqual(first["reservation"]["share_capacity_units_per_gpu"], 2)

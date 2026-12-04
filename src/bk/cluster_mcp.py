@@ -40,6 +40,7 @@ class ClusterMcpBackend:
         model: Optional[str] = None,
         expected_memory: Optional[str] = None,
         share: Optional[int] = None,
+        queue: bool = False,
     ) -> dict:
         arguments = [
             "recommend",
@@ -56,6 +57,7 @@ class ClusterMcpBackend:
             model=model,
             expected_memory=expected_memory,
             share=share,
+            queue=queue,
         )
         arguments.append("--json")
         return self._call(arguments)
@@ -73,6 +75,7 @@ class ClusterMcpBackend:
         expected_memory: Optional[str] = None,
         share: Optional[int] = None,
         command: Optional[List[str]] = None,
+        queue: bool = False,
     ) -> dict:
         _require_operation_id(operation_id)
         arguments = [
@@ -92,6 +95,7 @@ class ClusterMcpBackend:
             model=model,
             expected_memory=expected_memory,
             share=share,
+            queue=queue,
         )
         arguments.append("--json")
         if command is not None:
@@ -238,7 +242,12 @@ def _append_booking_options(
     model: Optional[str],
     expected_memory: Optional[str],
     share: Optional[int],
+    queue: bool,
 ) -> None:
+    if queue and start is not None:
+        raise BookingError("start and queue are mutually exclusive")
+    if queue:
+        arguments.append("--queue")
     for flag, value in (
         ("--start", start),
         ("--model", model),

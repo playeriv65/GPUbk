@@ -214,7 +214,7 @@ class ClusterProcessIntegrationTests(unittest.TestCase):
             operation_id = str(uuid.uuid4())
             return _invoke_idempotent_write(
                 self.first,
-                ["x", "1", "30m", "--op-id", operation_id, "--json"],
+                ["x", "1", "30m", "--queue", "--op-id", operation_id, "--json"],
                 operation_id,
             )
 
