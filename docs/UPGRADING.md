@@ -21,7 +21,7 @@
   is discarded on upgrade, so every idle window starts again.
 - `bk st` prints `monitor: last sample ...` and `bk agent context` reports
   `policy.monitoring.last_sample`; monitor data can be up to one interval old.
-- New setting `default_mode` (`shared` or `exclusive`, default `shared`;
+- New setting `default_mode` (`shared` or `exclusive`, default `exclusive`;
   `bk server init --default-mode`).
 - A `--quiet` reservation flag and `quiet_sample_interval_seconds` /
   `quiet_final_sample_lead_seconds` existed for a few hours on `main` and were

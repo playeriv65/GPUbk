@@ -887,16 +887,22 @@ class ConfigTests(unittest.TestCase):
     def test_default_mode_has_default_and_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Config(Path(tmp))
-            self.assertEqual(config.default_mode, "shared")
+            self.assertEqual(config.default_mode, "exclusive")
             with self.assertRaises(ValueError):
                 Config(Path(tmp), default_mode="auto")
             path = Path(tmp) / "config.json"
             path.write_text(
-                json.dumps({"default_mode": "exclusive"}), encoding="utf-8"
+                json.dumps({}), encoding="utf-8"
             )
             path.chmod(0o600)
             with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
                 self.assertEqual(load_config().default_mode, "exclusive")
+            path.write_text(
+                json.dumps({"default_mode": "shared"}), encoding="utf-8"
+            )
+            path.chmod(0o600)
+            with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
+                self.assertEqual(load_config().default_mode, "shared")
 
     def test_config_version_is_optional_but_newer_versions_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

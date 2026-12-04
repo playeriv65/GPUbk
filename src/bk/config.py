@@ -218,7 +218,7 @@ class Config:
     default_host_memory_mb: int = 1024
     no_show_grace_seconds: int = 0
     no_show_exempt_uids: Tuple[int, ...] = ()
-    default_mode: str = MODE_SHARED
+    default_mode: str = MODE_EXCLUSIVE
     # Not read from the config file; tests inject fake roots.
     gpu_access_roots: Optional[GpuAccessRoots] = None
 
@@ -1107,7 +1107,7 @@ def load_config(
         no_show_exempt_uids=validate_uid_list(
             raw.get("no_show_exempt_uids"), "no_show_exempt_uids"
         ),
-        default_mode=_mode_name_value(raw, "default_mode", MODE_SHARED),
+        default_mode=_mode_name_value(raw, "default_mode", MODE_EXCLUSIVE),
         file_mode=_mode_value(
             raw, "file_mode", DEFAULT_PRIVATE_FILE_MODE, directory=False
         ),

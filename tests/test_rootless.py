@@ -61,7 +61,7 @@ class RootlessDeploymentTests(unittest.TestCase):
         self.assertEqual(config.host_memory_capacity_mb, 64000)
         self.assertEqual(config.no_show_grace_seconds, 3600)
         self.assertEqual(config.monitor_interval_seconds, 600)
-        self.assertEqual(config.default_mode, "shared")
+        self.assertEqual(config.default_mode, "exclusive")
         self.assertNotIn(
             "monitor_pause_on_exclusive", json.loads(path.read_text(encoding="utf-8"))
         )
@@ -78,9 +78,9 @@ class RootlessDeploymentTests(unittest.TestCase):
     def _initialize_again(self):
         return initialize_server(self.root / "second", gpu_count=2)
 
-    def test_initializer_can_set_exclusive_default_mode(self):
-        path = self._initialize(default_mode="exclusive")
-        self.assertEqual(load_config(path).default_mode, "exclusive")
+    def test_initializer_can_set_shared_default_mode(self):
+        path = self._initialize(default_mode="shared")
+        self.assertEqual(load_config(path).default_mode, "shared")
 
     def test_server_init_command_accepts_default_mode(self):
         directory = self.root / "cli-server"
@@ -93,11 +93,11 @@ class RootlessDeploymentTests(unittest.TestCase):
                     "--gpu-count",
                     "2",
                     "--default-mode",
-                    "exclusive",
+                    "shared",
                 ]
             )
         self.assertEqual(code, 0)
-        self.assertEqual(load_config(directory / "config.json").default_mode, "exclusive")
+        self.assertEqual(load_config(directory / "config.json").default_mode, "shared")
 
     def test_initialization_never_overwrites_an_existing_directory(self):
         directory = self.root / "server"

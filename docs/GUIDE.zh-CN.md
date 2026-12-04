@@ -1134,7 +1134,7 @@ enable 链接。GPUBK 负责安全写入和恢复 unit 文件；部署步骤仍�
   "worker_live_guard": true,
   "monitor_interval_seconds": 600,
   "monitor_rollup_seconds": 600,
-  "default_mode": "shared",
+  "default_mode": "exclusive",
   "monitor_uid": 991,
   "broker_socket": "/run/gpubk/broker.sock",
   "broker_uid": 991,

@@ -4,6 +4,11 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- The default booking mode is now `exclusive` (`default_mode`, `bk server init --default-mode`).
+  `bk 1 1h` without `--share` or `--mode shared` books exclusive; `--share N`, `--mode shared`
+  and `bk s ...` still book shared. Servers that rely on the old default set
+  `"default_mode": "shared"`. Help text, the agent skill examples, docs and tests follow.
+
 - Current occupancy is decided in one place, the monitor. After every sample it keeps
   `usage/occupancy.json`: one `unbooked` or `idle` episode per GPU and user, each with a stable
   `episode_id` and the `since` time tracked across samples (`occupancy.py`), and read with the

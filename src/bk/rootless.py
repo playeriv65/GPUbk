@@ -62,7 +62,7 @@ def initialize_server(
     memory_mb: int = 0,
     no_show_seconds: int = 3600,
     no_show_exempt_uids: Sequence[int] = (),
-    default_mode: str = MODE_SHARED,
+    default_mode: str = MODE_EXCLUSIVE,
 ) -> Path:
     from .config import (
         DEFAULT_MONITOR_INTERVAL_SECONDS,
@@ -184,8 +184,8 @@ def run_server_cli(argv: list[str]) -> int:
     init.add_argument(
         "--default-mode",
         choices=[MODE_SHARED, MODE_EXCLUSIVE],
-        default=MODE_SHARED,
-        help="booking mode when a client does not choose one (default: shared)",
+        default=MODE_EXCLUSIVE,
+        help="booking mode when a client does not choose one (default: exclusive)",
     )
     connect = sub.add_parser(
         "connect", help="save this user's shared configuration pointer"

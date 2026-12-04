@@ -194,10 +194,10 @@ HELP_PAGES: Tuple[Tuple[str, Tuple[Tuple[str, str], ...]], ...] = (
         "Quick Tour",
         (
             ("bk tutorial", "Replay the safe CLI walkthrough anytime"),
-            ("bk 2 1h", "Book two shared GPUs at best available time"),
-            ("bk 1 1h --mem 12g", "Book shared capacity with expected VRAM"),
+            ("bk 2 1h", "Book two GPUs at the best available time"),
+            ("bk s 1 1h -m 12g", "Book shared capacity with expected VRAM"),
             ("bk 1 1h --share 2", "Request two integer shared slots per GPU"),
-            ("bk x 1 1h", "Book one GPU exclusively; x means exclusive"),
+            ("bk x 1 1h", "Book one GPU exclusively (the default)"),
             ("bk tui", "Open this timeline"),
             ("i", "Show the administrator account and contact"),
             ("a then 2", "Find earliest two-GPU slot; Enter confirms"),

@@ -1837,7 +1837,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     recommend_parser.add_argument(
         "--mode",
         choices=["s", "shared", "x", "exclusive"],
-        help="booking mode; default is the server default_mode (shared if --share is given)",
+        help="booking mode; default is the server default_mode (exclusive unless changed); --share implies shared",
     )
     recommend_parser.add_argument(
         "--start",
@@ -4900,9 +4900,9 @@ START HERE
   bk tutorial --tui              open the visual TUI tour
 
 BOOK
-  bk 2 1h                        shared slot starting now
+  bk 2 1h                        exclusive slot starting now
   bk book 2 1h                   explicit alias for the same booking
-  bk x 1 1h                      exclusive slot starting now
+  bk s 1 1h                      shared slot starting now
   bk 2 1h --queue                earliest slot that fits
   bk 1 1h -g 3 -m 12g            choose GPU and expected VRAM
   bk 1 1h -s 2                    reserve two integer shared slots
@@ -4973,7 +4973,7 @@ TIME AND POLICY
   Admin help: bk help admin | bk admin data -h.
   Friendly start: -t +30m | 20:00 | "tomorrow 09:00".
   Exact machine start: --start 2030-01-01T20:00:00+08:00.
-  Shared is default (`s`); exclusive is `x`.
+  Exclusive is default (`x`); shared: `s`, --mode shared, --share N.
   --share N reserves N slots/GPU; auto VRAM uses the N/max proportion.
   Slots and VRAM control admission, not compute bandwidth.
 
@@ -4992,7 +4992,7 @@ def _print_shell_help() -> None:
   g | gpu                   GPU you can use now, or one suggestion
   tl | timeline [2h]        aligned timeline; --from/--window/--step/--gpu
   slots 2 1h               show read-only earliest booking alternatives
-  1 4h [--gpu 0]            shared booking, default mode
+  1 4h [--gpu 0]            booking in the server default mode (exclusive)
   book 1 4h                 explicit alias for the same booking
   1 4h --share 3            reserve three shared slots (when server maximum is 4)
   s 1 4h [--gpu 0]          shared booking

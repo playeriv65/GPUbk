@@ -49,7 +49,7 @@ def tutorial_pages(config) -> tuple[TutorialPage, ...]:
                     f"bk {multi_gpu_count} 1h30m --mem 12g",
                     "declare expected VRAM separately for every GPU",
                 ),
-                ("bk x 1 1h", "book one GPU exclusively"),
+                ("bk s 1 1h", "book one GPU in shared mode"),
                 (
                     f"bk slots {multi_gpu_count} 1h",
                     "preview alternatives without creating anything",

@@ -43,8 +43,9 @@ every GPU, also during exclusive bookings, at the cadence in context
 `policy.monitoring.sample_interval_seconds`; sampling was measured to have no effect on GPU
 timing. Context `policy.monitoring.last_sample` and `bk st` give the time of the last sample,
 so monitor-derived data can be up to one sample interval old. Context policy shows
-the server `default_mode`; when it is `exclusive`, a booking without `--share` is exclusive,
-and a recommendation echoes the effective `request.mode`.
+the server `default_mode`, `exclusive` by default: a booking without `--share` or `--mode shared`
+is exclusive. Book shared only when the user asks for sharing, and then pass `--share N` or
+`--mode shared` explicitly. A recommendation echoes the effective `request.mode`.
 
 There are two first-class ways to choose devices. Default to the first unless the
 user names a device index.
@@ -74,15 +75,15 @@ For example, after resolving duration and shared memory budget:
 ```bash
 bk agent context --compact
 bk agent recommend 1 1h --gpu 1 --mode shared --mem 12g --compact
-bk 1 1h --gpu 1 --mem 12g --op-id <stable-id> --json
+bk 1 1h --gpu 1 --mode shared --mem 12g --op-id <stable-id> --json
 ```
 
 For a workload needing eight CPU cores and 32 GiB of host RAM (the edit applies
 only before its start):
 
 ```bash
-bk agent recommend 1 1h --gpu 1 --mem 12g --cpus 8 --ram 32g --compact
-bk 1 1h --gpu 1 --mem 12g --cpus 8 --ram 32g --op-id <stable-id> --json
+bk agent recommend 1 1h --gpu 1 --mode shared --mem 12g --cpus 8 --ram 32g --compact
+bk 1 1h --gpu 1 --mode shared --mem 12g --cpus 8 --ram 32g --op-id <stable-id> --json
 bk agent edit <short-id> --cpus 4 --ram 16g --op-id <stable-edit-id> --compact
 ```
 
@@ -205,7 +206,7 @@ Use shared mode for workloads that can coexist within both capacity-unit and VRA
 To schedule a command:
 
 ```bash
-bk 2 1h30m --mem 12g --op-id <stable-id> -- python train.py --config exp.yaml
+bk 2 1h30m --mode shared --mem 12g --op-id <stable-id> -- python train.py --config exp.yaml
 ```
 
 GPUBK sets `CUDA_VISIBLE_DEVICES`; do not add physical GPU IDs to the training command.

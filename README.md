@@ -74,8 +74,8 @@ utilization, and an active managed job holds its booking. Missing, stale or
 ambiguous evidence retains the booking; reclamation never kills another user's
 process. See [reclamation](docs/RECLAIM.md).
 
-`bk server init --default-mode exclusive` makes plain `bk 2 1h` book exclusive;
-`--share N` (or `bk s ...`) then opts into sharing. The default is `shared`.
+Plain `bk 2 1h` books exclusive by default (`bk server init --default-mode shared`
+changes that); `--share N`, `--mode shared` or `bk s ...` opts into sharing.
 
 See [rootless deployment](docs/ROOTLESS.md), [Bash integration](docs/SHELL.md)
 and [reclamation](docs/RECLAIM.md). See [validation evidence](docs/VALIDATION.md).

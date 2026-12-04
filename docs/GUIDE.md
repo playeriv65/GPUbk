@@ -83,7 +83,7 @@ bk login             # current and next reservation, without GPU probing
 bk g                 # GPU you can use now, or one read-only suggestion
 bk g 4               # inspect a simultaneous four-GPU set without booking it
 bk slots 1 30m       # preview choices, no write
-bk 1 30m             # book a shared GPU starting now
+bk 1 30m             # book an exclusive GPU starting now
 bk 1 30m --queue     # start at the earliest slot that fits
 bk st                # check live state
 bk l                 # list your reservations
@@ -94,9 +94,9 @@ bk t                 # use the visual timeline
 
 ## Book GPUs
 
-Shared mode is the default unless the server sets `default_mode` to `exclusive`
-(`bk server init --default-mode exclusive`); then plain `bk 2 1h` books exclusive
-and `--share N` or `bk s ...` opts into sharing. `bk agent context` shows the
+Exclusive mode is the default unless the server sets `default_mode` to `shared`
+(`bk server init --default-mode shared`). Plain `bk 2 1h` books exclusive;
+`--share N`, `--mode shared` or `bk s ...` opts into sharing. `bk agent context` shows the
 effective `policy.default_mode`, and a recommendation echoes `request.mode`.
 
 ```bash
@@ -1354,7 +1354,7 @@ socket policy in addition to scheduling settings:
   "worker_live_guard": true,
   "monitor_interval_seconds": 600,
   "monitor_rollup_seconds": 600,
-  "default_mode": "shared",
+  "default_mode": "exclusive",
   "monitor_uid": 991,
   "broker_socket": "/run/gpubk/broker.sock",
   "broker_uid": 991,

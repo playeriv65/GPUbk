@@ -25,7 +25,7 @@ linger. tmux survives SSH disconnection; it does not survive a host reboot.
 The new config contains `rootless: true`, the owner's numeric `broker_uid` and
 `monitor_uid`, readable protected ledger modes, a local Unix socket, host resource
 capacities, a 3600-second no-show grace, a 600-second monitor interval (and rollup) and
-`default_mode` (`--default-mode shared|exclusive`, default shared). GPU
+`default_mode` (`--default-mode shared|exclusive`, default exclusive). GPU
 capacities are obtained from telemetry.
 The GPU count is explicit so shell visibility never needs topology discovery.
 
