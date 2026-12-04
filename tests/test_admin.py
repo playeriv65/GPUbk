@@ -1005,7 +1005,16 @@ class AdminInitTests(unittest.TestCase):
                 mock.patch("bk.admin.subprocess.run", return_value=completed) as run,
                 redirect_stdout(StringIO()),
             ):
-                status = run_admin_cli(["install", "--yes", "--gpu-count", "8"])
+                status = run_admin_cli(
+                    [
+                        "install",
+                        "--yes",
+                        "--gpu-count",
+                        "8",
+                        "--config-file",
+                        str(plan.config_file),
+                    ]
+                )
 
             self.assertEqual(status, 0)
             apply_init.assert_called_once()

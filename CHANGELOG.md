@@ -8,6 +8,8 @@ All notable changes are documented here. The project follows Semantic Versioning
   specs, so the owner no longer sees a spurious cleanup warning.
 - `bk st` keeps the product name in the Model column ("PRO 6000 Server" and
   "PRO 6000 Max-Q" instead of "Server" and "Max-Q Workstation").
+- Rename the `Used` column of `bk st` to `Booked`: it counts booked slots on the
+  GPU, not processes (`Proc` counts processes).
 
 ## Laboratory fork - 2026-12-02
 

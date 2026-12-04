@@ -5115,10 +5115,10 @@ def _print_status(
     if wide_status:
         gpu_header = (
             f"{'GPU':<4} {'Model':<{model_width}} {'Util':>5} {'VRAM free/total':>16} "
-            f"{'Proc':>4} {'State':<10} {'Used':>4} {'Max':>3} {'X-free':<11}"
+            f"{'Proc':>4} {'State':<10} {'Booked':>6} {'Max':>3} {'X-free':<11}"
         )
     else:
-        gpu_header = f"{'GPU':<4} {'Util':>5} {'VRAM free/total':>16} {'Proc':>4} {'State':<10} {'Used':>4} {'Max':>3} {'X-free':<11}"
+        gpu_header = f"{'GPU':<4} {'Util':>5} {'VRAM free/total':>16} {'Proc':>4} {'State':<10} {'Booked':>6} {'Max':>3} {'X-free':<11}"
     print(style(gpu_header, "muted", enabled=colors))
     for gpu in gpu_snapshots:
         if gpu.memory_total_mb:
@@ -5157,13 +5157,13 @@ def _print_status(
         if wide_status:
             print(
                 f"{gpu.index:<4} {_clip_text(model_labels.get(gpu.index) or UNKNOWN_DEVICE_NAME, model_width):<{model_width}} {util:>5} {mem:>16} "
-                f"{len(workload_rows):>4} {state_column} {share:>4} "
+                f"{len(workload_rows):>4} {state_column} {share:>6} "
                 f"{config.max_shared_users:>3} {x_free:<11}"
             )
         else:
             print(
                 f"{gpu.index:<4} {util:>5} {mem:>16} {len(workload_rows):>4} "
-                f"{state_column} {share:>4} {config.max_shared_users:>3} {x_free:<11}"
+                f"{state_column} {share:>6} {config.max_shared_users:>3} {x_free:<11}"
             )
         if verbose:
             for item in rows:

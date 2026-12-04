@@ -1898,6 +1898,8 @@ class CliTests(unittest.TestCase):
             self.assertEqual(status.returncode, 0, status.stderr)
             self.assertIn("GPU status", status.stdout)
             self.assertIn("VRAM free/total", status.stdout)
+            self.assertIn("Booked", status.stdout)
+            self.assertNotIn(" Used ", status.stdout)
             self.assertNotIn("Timeline |", status.stdout)
             self.assertEqual(timeline.returncode, 0, timeline.stderr)
             self.assertIn("5m/cell | 6 cells", timeline.stdout)
