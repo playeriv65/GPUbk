@@ -4948,9 +4948,9 @@ JOBS AND USAGE
   bk u demo --yes                verify live accounting on one idle GPU
 
 AUTOMATION
-  Coding agents book GPUs only when you ask (manual, default).
-  `bk agent booking auto` lets them book when a task needs a GPU;
-  `bk agent booking manual` switches back.
+  Agents book and release only when you ask (manual, default).
+  `bk agent booking auto` lets them book when a task needs a GPU
+  and release when the work is done; `manual` switches back.
   bk agent context               stable machine-readable context
   bk agent booking [manual|auto] who books: agents or you
   bk agent recommend 2 1h       read-only legal placement

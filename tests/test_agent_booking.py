@@ -61,8 +61,17 @@ class AgentBookingTests(unittest.TestCase):
         self.assertEqual(auto["rule"], AGENT_BOOKING_RULES["auto"])
         self.assertEqual(auto["change"], AGENT_BOOKING_SWITCH["manual"])
         self.assertEqual(auto["switch_command"], "bk agent booking manual")
-        self.assertIn("agents then book only when the user asks", auto["change"])
-        self.assertIn("book a GPU whenever a task needs one", manual["change"])
+        self.assertIn("agents then book and release only when the user asks", auto["change"])
+        self.assertIn("release when the work is done", manual["change"])
+
+    def test_rules_cover_release_in_both_modes(self):
+        manual = AGENT_BOOKING_RULES["manual"]
+        self.assertIn("cancel a reservation only when the user asks", manual)
+        self.assertIn("do not release it", manual)
+        self.assertIn("until HH:MM", manual)
+        auto = AGENT_BOOKING_RULES["auto"]
+        self.assertIn("release (cancel or shorten)", auto)
+        self.assertIn("tell the user what you booked or released", auto)
 
     def test_each_uid_uses_its_own_config_directory(self):
         other = Path(self.tmp.name) / "other" / "gpubk" / "agent.json"

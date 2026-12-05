@@ -20,13 +20,16 @@ MAX_SETTINGS_BYTES = 4096
 # One sentence per mode; context, help and the skill all point at these.
 AGENT_BOOKING_RULES = {
     AGENT_BOOKING_MANUAL: (
-        "Book GPUs only when the user asks you to. If a task needs a GPU and the "
-        "user has no booking, mention once that you can book it with GPUBK if they "
-        "want, then wait."
+        "Book, extend, shorten or cancel a reservation only when the user asks you "
+        "to. If a task finishes before the booking ends, do not release it; tell "
+        "the user once how much booked time remains (until HH:MM) and that you can "
+        "release it if they want, then wait. If a task needs a GPU and the user has "
+        "no booking, mention once that you can book it with GPUBK if they want."
     ),
     AGENT_BOOKING_AUTO: (
-        "The user allows you to book GPUs on your own when a task needs one; "
-        "tell the user what you booked."
+        "The user allows you to book GPUs on your own when a task needs one, and to "
+        "release (cancel or shorten) your booking when the work is done and no more "
+        "GPU work is planned; tell the user what you booked or released."
     ),
 }
 
@@ -34,11 +37,11 @@ AGENT_BOOKING_RULES = {
 AGENT_BOOKING_SWITCH = {
     AGENT_BOOKING_AUTO: (
         "To let agents book on their own, the user runs `bk agent booking auto`; "
-        "agents then book a GPU whenever a task needs one and report what they booked."
+        "agents then book when a task needs a GPU and release when the work is done."
     ),
     AGENT_BOOKING_MANUAL: (
-        "To make agents book only on request again, the user runs "
-        "`bk agent booking manual`; agents then book only when the user asks."
+        "To make agents book and release only on request again, the user runs "
+        "`bk agent booking manual`; agents then book and release only when the user asks."
     ),
 }
 

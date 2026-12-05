@@ -683,11 +683,14 @@ bk agent cancel 6e957ef1 --compact
 
 ### Who books: agent booking mode
 
-By default coding agents do not book GPUs on their own. In `manual` mode an agent
-books only when you ask it to ("book GPU 3 for two hours" counts); when a task
-needs a GPU and you have no active booking, it mentions once that it can book
-one for you with GPUBK, then waits.
-In `auto` mode it books when a task needs a GPU and tells you what it booked.
+By default coding agents neither book nor release GPUs on their own. In `manual` mode
+an agent books, extends, shortens, or cancels only when you ask it to ("book GPU 3 for
+two hours" counts). When a task finishes before the booking ends it keeps the booking,
+tells you once how much time remains, and offers to release it. When a task needs a GPU
+and you have no active booking, it mentions once that it can book one for you with GPUBK.
+In `auto` mode it books when a task needs a GPU, releases (cancels or shortens) the
+booking when the work is done and no more GPU work is planned, and tells you what it
+booked or released.
 
 ```bash
 bk agent booking             # print the current mode

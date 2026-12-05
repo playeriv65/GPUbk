@@ -4,6 +4,12 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- Agent booking modes now cover releasing. In `manual` an agent books, extends, shortens or
+  cancels only when the user asks; when a task finishes before the booking ends it keeps the
+  booking, tells the user how much time remains, and offers to release it. In `auto` it also
+  releases (cancels or shortens) its booking when the work is done. Context, `bk agent booking`,
+  the skill and the guide carry the same rule.
+
 - The default booking mode is now `exclusive` (`default_mode`, `bk server init --default-mode`).
   `bk 1 1h` without `--share` or `--mode shared` books exclusive; `--share N`, `--mode shared`
   and `bk s ...` still book shared. Servers that rely on the old default set

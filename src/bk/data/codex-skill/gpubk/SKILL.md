@@ -13,18 +13,22 @@ Read `bk agent context` (MCP: `get_gpu_context`) first and follow `agent_booking
 and `agent_booking.rule`. The user chooses the mode, per Linux user; it covers every
 agent and session of that user.
 
-- `manual` (default): book only when the user asks you to; a plain request such as
-  "帮我订 GPU 3 两小时" counts. When a task needs a GPU and the user has no active
-  booking, do not book; mention once that you can book it with GPUBK if they want,
-  then wait.
-- `auto`: book on your own when the task needs a GPU, then tell the user what you booked.
+- `manual` (default): book, extend, shorten, or cancel only when the user asks you to; a
+  plain request such as "帮我订 GPU 3 两小时" counts. When a task finishes before the
+  booking ends, do not release it; tell the user once how much booked time remains
+  (until HH:MM) and that you can release it if they want, then wait. When a task needs a
+  GPU and the user has no active booking, mention once that you can book it with GPUBK
+  if they want.
+- `auto`: book on your own when the task needs a GPU; release (cancel or shorten) your
+  booking when the work is done and no more GPU work is planned. Tell the user what you
+  booked or released.
 
 An explicit user request to book, extend, or release always authorizes that operation in
 either mode. Change the mode only when the user says so (for example "以后你自己订" →
 `bk agent booking auto`; "别自己订了" → `bk agent booking manual`); never switch it to
 make your own work easier. When you switch it at the user's request, tell the user what
-changes from now on (`auto`: you book whenever a task needs a GPU and report it; `manual`:
-you book only when asked) and how to switch back.
+changes from now on (`auto`: you book when a task needs a GPU and release when the work is done;
+`manual`: you book and release only when asked) and how to switch back.
 
 ## Interpret The User's Request
 
