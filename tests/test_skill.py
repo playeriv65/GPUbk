@@ -78,16 +78,25 @@ class BundledSkillTests(unittest.TestCase):
 
         self.assertEqual(SKILL_NAME, "gpubk")
         self.assertIn(f"name: {SKILL_NAME}", text)
-        self.assertIn("expected VRAM", text)
-        self.assertIn("operation ID", text)
-        self.assertIn("edit_my_gpu_booking", text)
+        self.assertIn("bk agent context", text)
+        self.assertIn("--op-id", text)
         self.assertIn("bk agent edit", text)
-        self.assertIn("collector.fresh", text)
-        self.assertIn("--require-monitor", text)
-        self.assertIn("--exclude-gpu", text)
-        self.assertIn("policy.disabled_gpus", text)
-        self.assertIn("remote-only catalog", text)
-        self.assertIn("cluster delete", text)
+        self.assertIn("Exclusive unless the user asks for sharing", text)
+        self.assertIn("never unset `CUDA_VISIBLE_DEVICES`", text)
+        self.assertIn("references/cluster.md", text)
+
+        cluster = (
+            Path(__file__).parents[1]
+            / "src"
+            / "bk"
+            / "data"
+            / "codex-skill"
+            / "gpubk"
+            / "references"
+            / "cluster.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("remote-only catalog", cluster)
+        self.assertIn("cluster delete", cluster)
 
         protocol = (
             Path(__file__).parents[1]

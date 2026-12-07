@@ -4,6 +4,10 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- The agent skill is cut to the rules an agent cannot get from `bk --help` or the context
+  (booking mode, device index vs count, exclusive by default, conflicts, operation IDs, running
+  on a booking). Multi-node guidance moved to `references/cluster.md`.
+
 - The agent skill states one booking-mode rule: exclusive unless the user asks for sharing.
   Generic examples are exclusive; a single labelled example shows `--mode shared`.
 

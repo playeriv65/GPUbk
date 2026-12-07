@@ -109,7 +109,7 @@ class AgentBookingTests(unittest.TestCase):
         text = skill_text()
         self.assertIn("agent_booking", text)
         self.assertIn("bk agent booking auto", text)
-        self.assertIn("mention once that you can book it with GPUBK", text)
+        self.assertIn("agent_booking.rule", text)
         self.assertNotIn("10 minutes", text)
 
 
