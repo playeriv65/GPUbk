@@ -48,8 +48,8 @@ every GPU, also during exclusive bookings, at the cadence in context
 timing. Context `policy.monitoring.last_sample` and `bk st` give the time of the last sample,
 so monitor-derived data can be up to one sample interval old. Context policy shows
 the server `default_mode`, `exclusive` by default: a booking without `--share` or `--mode shared`
-is exclusive. Book shared only when the user asks for sharing, and then pass `--share N` or
-`--mode shared` explicitly. A recommendation echoes the effective `request.mode`.
+is exclusive. This is the only rule: book exclusive unless the user asks for sharing, and only then
+pass `--share N` or `--mode shared` explicitly. A recommendation echoes the effective `request.mode`.
 
 There are two first-class ways to choose devices. Default to the first unless the
 user names a device index.
@@ -74,20 +74,20 @@ from context; these are admission budgets, not operating-system resource limits.
 Change host budgets only before the reservation starts; once started, only its
 end time may change.
 
-For example, after resolving duration and shared memory budget:
+For example, after resolving duration:
 
 ```bash
 bk agent context --compact
-bk agent recommend 1 1h --gpu 1 --mode shared --mem 12g --compact
-bk 1 1h --gpu 1 --mode shared --mem 12g --op-id <stable-id> --json
+bk agent recommend 1 1h --gpu 1 --compact
+bk 1 1h --gpu 1 --op-id <stable-id> --json
 ```
 
 For a workload needing eight CPU cores and 32 GiB of host RAM (the edit applies
 only before its start):
 
 ```bash
-bk agent recommend 1 1h --gpu 1 --mode shared --mem 12g --cpus 8 --ram 32g --compact
-bk 1 1h --gpu 1 --mode shared --mem 12g --cpus 8 --ram 32g --op-id <stable-id> --json
+bk agent recommend 1 1h --gpu 1 --cpus 8 --ram 32g --compact
+bk 1 1h --gpu 1 --cpus 8 --ram 32g --op-id <stable-id> --json
 bk agent edit <short-id> --cpus 4 --ram 16g --op-id <stable-edit-id> --compact
 ```
 
@@ -120,10 +120,9 @@ Otherwise use the JSON CLI:
 ```bash
 bk agent context --compact
 bk info --compact
-bk agent recommend 2 1h30m --mode shared --mem 12g --share 2 --compact
 bk agent recommend 2 1h30m --exclude-gpu 7 --compact
 bk agent recommend 2 1h30m --model "server edition" --compact
-bk 2 1h30m --mem 12g --share 2 --op-id <stable-id> --json
+bk 2 1h30m --op-id <stable-id> --json
 bk agent edit <short-id> --duration 2h --op-id <stable-edit-id> --compact
 bk agent cancel <short-id> --compact
 bk log --limit 100 --json
@@ -170,8 +169,8 @@ never treat names or contact fields as authorization evidence.
 
 ## Plan A Reservation
 
-1. Determine GPU count, duration, shared/exclusive mode, exact start or `--queue`, expected VRAM per GPU, requested shared capacity, and any user-requested GPU exclusions.
-2. For shared work, ask for expected VRAM and an integer slot request when they materially affect placement. Read `shared_capacity_units_per_gpu`, report current use, and pass `share=3` to request three slots on a four-slot server.
+1. Determine GPU count, duration, exact start or `--queue`, and any user-requested GPU exclusions. The mode is exclusive unless the user asked for sharing; if they did, also determine expected VRAM per GPU and requested shared capacity.
+2. Only when the user asked for sharing, ask for expected VRAM and an integer slot request when they materially affect placement. Read `shared_capacity_units_per_gpu`, report current use, and pass `share=3` to request three slots on a four-slot server.
 3. If expected VRAM is unknown, state that GPUBK derives it from the requested slots. Shared slots constrain admission; they do not physically enforce GPU compute bandwidth without MIG/MPS.
 4. Inspect context immediately before recommending. Current processes can change quickly. Never
    select `policy.disabled_gpus`; administrator priority tiers break otherwise-equivalent ties and
@@ -188,7 +187,14 @@ never treat names or contact fields as authorization evidence.
    is running there without a booking (CLI `note:` line, JSON `unbooked_users_on_gpus`) so they can
    sort it out with that person directly. Your own picks still avoid such GPUs.
 
-Use shared mode for workloads that can coexist within both capacity-unit and VRAM limits. Use exclusive mode when the experiment needs the whole device, has unpredictable memory behavior, or must avoid interference.
+Shared bookings are admitted within both capacity-unit and VRAM limits; they do not isolate memory behavior or compute between co-running jobs. Do not choose shared mode on your own.
+
+When the user asks to share (the only case for `--mode shared`):
+
+```bash
+bk agent recommend 2 1h30m --mode shared --mem 12g --share 2 --compact
+bk 2 1h30m --mode shared --mem 12g --share 2 --op-id <stable-id> --json
+```
 
 ## Create Safely
 
@@ -210,7 +216,7 @@ Use shared mode for workloads that can coexist within both capacity-unit and VRA
 To schedule a command:
 
 ```bash
-bk 2 1h30m --mode shared --mem 12g --op-id <stable-id> -- python train.py --config exp.yaml
+bk 2 1h30m --op-id <stable-id> -- python train.py --config exp.yaml
 ```
 
 GPUBK sets `CUDA_VISIBLE_DEVICES`; do not add physical GPU IDs to the training command.

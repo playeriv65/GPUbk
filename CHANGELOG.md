@@ -4,6 +4,9 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- The agent skill states one booking-mode rule: exclusive unless the user asks for sharing.
+  Generic examples are exclusive; a single labelled example shows `--mode shared`.
+
 - Agent booking modes now cover releasing. In `manual` an agent books, extends, shortens or
   cancels only when the user asks; when a task finishes before the booking ends it keeps the
   booking, tells the user how much time remains, and offers to release it. In `auto` it also
