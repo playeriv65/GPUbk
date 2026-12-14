@@ -2,8 +2,8 @@
 Description=GPUBK GPU usage monitor
 After=local-fs.target gpubk-broker.service
 Wants=gpubk-broker.service
-StartLimitIntervalSec=60
-StartLimitBurst=3
+# No start limit: a transient host problem such as a full disk must not stop the service for good.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -15,7 +15,8 @@ Environment="PYTHONDONTWRITEBYTECODE=1"
 ExecStart=@PYTHON_EXECUTABLE@ -m bk monitor
 Restart=on-failure
 RestartPreventExitStatus=75 77 78
-RestartSec=5
+RestartSec=10
+OOMScoreAdjust=-900
 WorkingDirectory=@DATA_DIRECTORY@
 UMask=0077
 Nice=10

@@ -1,8 +1,8 @@
 [Unit]
 Description=GPUBK reservation broker
 After=local-fs.target
-StartLimitIntervalSec=60
-StartLimitBurst=3
+# No start limit: a transient host problem such as a full disk must not stop the service for good.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -14,7 +14,8 @@ Environment="PYTHONDONTWRITEBYTECODE=1"
 ExecStartPre=@PYTHON_EXECUTABLE@ -m bk broker --check
 ExecStart=@PYTHON_EXECUTABLE@ -m bk broker
 Restart=on-failure
-RestartSec=3
+RestartSec=10
+OOMScoreAdjust=-900
 @RUNTIME_DIRECTORY@
 WorkingDirectory=@DATA_DIRECTORY@
 UMask=0077

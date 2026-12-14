@@ -238,8 +238,10 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertNotIn("--interval", unit)
         self.assertNotIn("--rollup", unit)
         self.assertIn("RestartPreventExitStatus=75 77 78", unit)
-        self.assertIn("StartLimitIntervalSec=60", unit)
-        self.assertIn("StartLimitBurst=3", unit)
+        self.assertIn("StartLimitIntervalSec=0", unit)
+        self.assertNotIn("StartLimitBurst", unit)
+        self.assertIn("RestartSec=10", unit)
+        self.assertNotIn("OOMScoreAdjust", unit)
 
     def test_bundled_worker_unit_has_bounded_failure_recovery(self):
         unit = (ROOT / "src" / "bk" / "data" / "systemd" / "bk-worker.service").read_text(
@@ -248,8 +250,10 @@ class ReleaseConfigurationTests(unittest.TestCase):
 
         self.assertIn("RestartPreventExitStatus=75 78", unit)
         self.assertIn("TimeoutStopSec=75", unit)
-        self.assertIn("StartLimitIntervalSec=60", unit)
-        self.assertIn("StartLimitBurst=3", unit)
+        self.assertIn("StartLimitIntervalSec=0", unit)
+        self.assertNotIn("StartLimitBurst", unit)
+        self.assertIn("RestartSec=10", unit)
+        self.assertNotIn("OOMScoreAdjust", unit)
 
     def test_bundled_system_units_are_non_root_and_boot_persistent(self):
         directory = ROOT / "src" / "bk" / "data" / "systemd" / "system"
@@ -263,6 +267,10 @@ class ReleaseConfigurationTests(unittest.TestCase):
             self.assertIn("NoNewPrivileges=true", unit)
             self.assertIn("WantedBy=multi-user.target", unit)
             self.assertNotIn("User=root", unit)
+            self.assertIn("StartLimitIntervalSec=0", unit)
+            self.assertNotIn("StartLimitBurst", unit)
+            self.assertIn("RestartSec=10", unit)
+            self.assertIn("OOMScoreAdjust=-900", unit)
         rendered_broker = system_unit_text(
             "broker",
             python_executable="/opt/gpubk/bin/python",
