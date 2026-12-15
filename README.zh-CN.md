@@ -16,7 +16,7 @@ GPUBK 是面向 Linux 共享服务器的轻量 GPU 预约与用量统计工具�
 
 ## 主要功能
 
-- shared 与 exclusive 预约、自动选卡和可配置时间粒度。
+- shared 与 exclusive 预约（在 exclusive 占用的卡上共享需要持有者同意）、自动选卡和可配置时间粒度。
 - 实时查看 GPU、进程、显存和利用率，无需网页服务。
 - 容器感知的用量归属，明确区分实测、推断和歧义状态。
 - 到达预约时间后运行命令，自动设置 `CUDA_VISIBLE_DEVICES`。

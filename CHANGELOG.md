@@ -4,6 +4,30 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- Sharing is a peer relation with no per-GPU limit; the integer share slot is removed:
+  `max_shared_users`, `require_shared_memory` (ignored with a warning if still in a config file;
+  `BK_MAX_SHARED_USERS`, `BK_REQUIRE_SHARED_MEMORY` removed), `--share N` / `-s N` on the CLI,
+  agent CLI and MCP, `share_units`, the TUI `u` key, `bk admin gpu-policy --max-shared-users` /
+  `--require-shared-memory`, and inferred shared VRAM (admission sums only declared `--mem`). The
+  status table has no Max column; Booked and the timeline cells M1-M9/S1-S9 count sharing users.
+
+- Share requests. `bk s` / `--mode shared` on a GPU held exclusively files a pending request that
+  every holder of an overlapping exclusive reservation must accept; acceptance makes those
+  reservations shared and creates the requester's reservation atomically, any decline voids it.
+  Requests expire after `share_request_ttl_minutes` (default 30, `BK_SHARE_REQUEST_TTL_MINUTES`).
+  New commands `bk requests [--all]`, `bk accept ID`, `bk decline ID`, `bk request cancel ID`, agent
+  CLI `requests`, `accept`, `decline`, `request-cancel`, MCP tools `list_gpu_share_requests`,
+  `respond_to_gpu_share_request`, `cancel_my_gpu_share_request`. Pending incoming requests show in
+  `bk st` and the login notice.
+
+- Mode switching: `bk edit ID --shared` any time (also after start, per GPU with `-g`);
+  `bk edit ID --exclusive` directly, or as an exclusive request that every other sharer accepts,
+  after which their overlapping portions are released, trimmed or split.
+
+- Ledger schema version 2 adds `share_requests` and drops `share_units` and the policy keys
+  `max_shared_reservations_per_gpu` and `require_shared_memory` on load. Older clients cannot read
+  a version 2 ledger: upgrade all nodes together.
+
 - The agent skill is cut to the rules an agent cannot get from `bk --help` or the context
   (booking mode, device index vs count, exclusive by default, conflicts, operation IDs, running
   on a booking). Multi-node guidance moved to `references/cluster.md`.

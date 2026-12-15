@@ -21,8 +21,11 @@ changes.
 ## Booking rules
 
 - `GPU1` means device index 1: `--gpu 1`. In `bk 1 1h` the positional `1` is a GPU count.
-- Exclusive unless the user asks for sharing; only then pass `--mode shared` (with `--mem` /
-  `--share` as needed). Never choose shared mode on your own.
+- Exclusive unless the user asks for sharing; only then pass `--mode shared` (with `--mem` as
+  needed). Never choose shared mode on your own. If the GPU is held exclusively, the result is
+  a pending share request (`status=pending_request`): tell the user who must accept. The user
+  answers incoming requests with `bk accept ID`; you answer (`bk agent accept|decline ID`) only
+  when the user tells you to.
 - "Use GPU N for X hours" starts now: omit `--start`. If the GPU is booked, report the conflict
   and the nearest free slot; do not queue, move to a later start or pick another GPU unless the
   user asks.

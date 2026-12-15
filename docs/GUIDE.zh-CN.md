@@ -82,6 +82,7 @@ bk st                # 查看实时状态
 bk l                 # 查看自己的预约
 bk e 1               # 可恢复输入的引导编辑
 bk d 1               # 用序号或短 ID 取消
+bk req               # 等你答复的共享请求；bk accept ID / bk decline ID
 bk t                 # 进入可视化时间轴
 ```
 
@@ -94,7 +95,6 @@ bk 1 30m                         # 预约 1 张 GPU，持续 30 分钟
 bk book 1 30m                    # 完全等价的显式命令形式
 bk 2 15m 5g                     # 简写：每张卡预计使用 5 GiB 显存
 bk 2 1h30m -m 12g               # 每张卡预计使用 12 GiB 显存
-bk 1 1h -s 2                    # 每张卡申请 2 个整数 shared slot
 bk s 1 2h -g 3                  # 显式 shared，固定 GPU 3
 bk 1 1h -e 2,3                  # 自动调度，但排除 GPU 2、3
 bk x 2 4h                        # exclusive 排他预约
@@ -117,7 +117,7 @@ broker 只允许该用户预约被允许的 GPU：自动选卡只在其中挑选
 不会保存开始时间；默认仍按实时状态自动选卡，只有显式写入 `-g` 或 `-e` 时才固定或排除 GPU。
 
 ```bash
-bk preset save train 2 4h 12g -s 2   # 2 张卡、2 个 shared slot、每卡 12 GiB
+bk preset save train 2 4h 12g         # 2 张卡、每卡 12 GiB
 bk preset save debug 1 30m -x -g 0    # 排他使用固定 GPU 0
 bk p                                  # 列出预设
 bk p train                            # 用预设预约最早合法时段
@@ -125,7 +125,7 @@ bk preset delete train
 ```
 
 连续出现三次相同预约习惯后，GPUBK 会提示保存预设。`bk add` 会把近期最常见的模式、
-卡数、时长、shared slot 和每卡显存作为可修改默认值，但不会学习某次偶然分配到的 GPU。
+卡数、时长和每卡显存作为可修改默认值，但不会学习某次偶然分配到的 GPU。
 
 使用 `bk COMMAND --help` 或 `bk help COMMAND` 查看对应帮助。帮助命令不会进入
 引导表单、全屏 TUI 或 MCP stdio 服务。
@@ -162,17 +162,43 @@ bk doctor                         # 只读检查台账
   `--start` 为脚本和 Agent 保留精确 ISO 8601。两者都不会在冲突时自动挪动。
 - 精确新建可以选择当前时间片起点或未来边界，不能写入更早的历史时间片；已经成功
   应用的 operation ID 在任务开始后重试时仍返回原预约。
-- 每张 GPU 有 `max_shared_users` 个整数 shared slot。shared 默认申请 1 个；
-  `--share 3` 表示在每张选中的 GPU 上申请 3 个 slot。每个重叠时间片都会独立校验。
-- slot 用于预约准入和默认显存估算，不会自动限制 GPU 的 SM 算力；
-  需要物理隔离时仍应配置 MIG、MPS 或设备权限。
-- exclusive 不能与任何预约重叠。
-- 位置参数 `5g` 与 `--mem 5g` 都表示**每张 GPU**预计使用的显存。省略时按 shared slot
-  自动估算；管理员仍可要求所有 shared 预约显式填写。
+- shared 是对等关系：同一张 GPU 同一时间可以有任意多个 shared 预约。shared 不会
+  切分 SM 算力；需要物理隔离时仍应配置 MIG、MPS 或设备权限。
+- exclusive 不能与任何预约重叠。与 exclusive 预约重叠的 shared 预约会变成共享请求
+  （见下文“共享请求”）。
+- 位置参数 `5g` 与 `--mem 5g` 都表示**每张 GPU**预计使用的显存。省略时不做推断：
+  shared 显存准入只累加显式填写的值。
 - 用户看到的是本地时间，台账内部保存 UTC。
 
 自动选卡会综合已有预约、物理空闲显存、当前 GPU 进程、近期负载和未来预约压力。
 若发现没有预约的进程，系统会给出提示，并在有其他合适 GPU 时避开忙卡。
+
+### 共享请求
+
+`bk s 1 1h`（或 `--mode shared`）在所有重叠预约都是 shared 时直接预约。若有重叠的
+exclusive 预约，系统改为提交一条待处理的**共享请求**，并输出请求 ID 和需要同意的人
+（JSON：状态 `pending_request`，字段 `request`）。重叠 exclusive 预约的每位持有者都
+必须同意；全部同意后，这些预约在所请求的 GPU 上变为 shared，申请者的 shared 预约
+同时原子创建。任何一人拒绝都会使请求作废。请求在 `share_request_ttl_minutes`（默认
+30）后过期，最后一次同意时会重新校验（台账已变化则作废并给出原因），重复请求会被拒绝。
+
+```bash
+bk requests [--all]        # 收到和发出的请求（别名 req、rq；也可 bk request list）
+bk accept ID               # ID 为请求 ID 或唯一前缀
+bk decline ID
+bk request cancel ID       # 撤回自己发出的请求
+```
+
+待处理的收到请求也会显示在 `bk st` 和登录提示中（其 JSON 为 `pending_requests`）。
+以上四条命令都支持 `--json`。
+
+切换模式是单独的一次编辑。`bk edit ID --shared`（exclusive 变 shared）随时可用，预约
+开始后也可以；加 `-g` 只切换这些 GPU，多卡预约会被拆分。`bk edit ID --exclusive`
+（shared 变 exclusive）在剩余时间窗内没有其他用户的 shared 预约重叠时直接生效；否则
+提交一条 exclusive 请求，所有其他重叠的共享者都必须同意。同意后，他们的重叠部分被
+释放（已开始的从现在起结束，按时间片取整；完全落在窗内的未来预约被取消；一侧伸出的
+被裁剪；两侧都伸出的被拆分），随后你的预约变为 exclusive。同一用户的多个预约只算
+一次同意。
 
 ## 查看与查找资源
 
@@ -202,8 +228,8 @@ bk slots x 1 30m --limit 3
 有预约覆盖的用户不列，时间轴上只画预约。监控采样过期或读不到使用数据时该栏留空，并向
 stderr 输出一行警告。
 
-时间轴使用固定宽度单元：`··` 表示空闲；`M1`-`M9` 表示该时间片的 shared
-总占用，并且其中包含自己的预约；`S1`-`S9` 表示仅由他人占用的 shared 总容量；
+时间轴使用固定宽度单元：`··` 表示空闲；`M1`-`M9` 表示该时间片共享的
+用户数，并且其中包含自己的预约；`S1`-`S9` 表示仅由他人共享时的用户数；
 `MX`/`XX` 表示自己的/他人的 exclusive。窄终端会按整小时分块换行，
 不会偷偷降低指定粒度。`--from` 可以指定过去时间，历史视图只读，会显示保留期内
 已过期的预约，但不会显示已取消的预约。
@@ -214,8 +240,8 @@ stderr 输出一行警告。
 
 `bk add` 和不带修改参数的 `bk edit ID` 都是可恢复的引导流程，支持上述自然时间；
 输入错误时只重新询问当前字段，还可以输入 `back` 或 `cancel`，写入前会用当地时间
-显示变更摘要。预约开始前可以修改未来字段；开始后，已经过去的时间、GPU、模式、slot
-和显存不可改，只能调整未来结束时间，支持 `+30m`、`-15m`、`20:00` 或 `total 2h`。
+显示变更摘要。预约开始前可以修改未来字段；开始后，已经过去的时间、GPU
+和显存不可改，只能调整未来结束时间和模式（见“共享请求”），支持 `+30m`、`-15m`、`20:00` 或 `total 2h`。
 每次编辑都会保存修改前后状态。`--queue`
 只会在合法起点发生资源冲突时向后排队，不会悄悄修正非法的过去时间。`bk slots`
 只读，并会为第一项方案给出可直接执行的预约命令。
@@ -245,7 +271,6 @@ bk tutorial --tui
 | `Shift` + 调节键 | 终端支持时使用更大的步长 |
 | `1`-`9` | 选择 GPU 数量，并从搜索起点向后查找最早合法时段 |
 | `s`、`x` | 在 Add/Edit 中切换 shared/exclusive |
-| `u` | 设置每张 GPU 要申请的整数 shared slot 数 |
 | `f` | 从 `NOW` 或手动指定的开始时间向后查找最早可用卡 |
 | `o` | 查找当前时间光标附近最近的合法时段 |
 | `g` | 固定当前已选卡，向后查找最早合法时段 |
@@ -324,7 +349,7 @@ worker 会在预约窗口内持续重试；`bk worker --once` 有等待任务时
 只有明确接受兼容性风险时才应设置 `worker_live_guard=false`。
 
 worker 可以并发启动多条到期命令，包括同一 GPU 上合法的 shared 预约。实际并发上限
-取 `worker_max_parallel`（默认 64）与 `gpu_count * max_shared_users` 的较小值，既不会再
+取 `worker_max_parallel`（默认 64）与启用的 GPU 张数的较小值，既不会再
 按物理 GPU 张数错误地串行化 shared 任务，也保留管理员控制的进程安全上限。
 `bk worker --max-parallel N` 可覆盖单次运行；`bk config` 会同时显示配置值和实际值。
 
@@ -550,6 +575,7 @@ bk agent recommend 2 1h30m --mem 12g --compact
 bk 2 1h30m --mem 12g --op-id run-20260712-001 --json
 bk agent edit 6e957ef1 --duration 2h --op-id edit-20260712-001 --compact
 bk agent cancel 6e957ef1 --compact
+bk agent requests                # 共享请求；另有 accept ID、decline ID、request-cancel ID
 ```
 
 ### 谁来订：agent 订卡模式
@@ -816,16 +842,6 @@ sudo bk admin gpu-policy --disabled-gpus 7 --gpu-priority 6=10 --dry-run
 sudo bk admin gpu-policy --disabled-gpus 7 --gpu-priority 6=10 --yes
 sudo systemctl start gpubk-broker.service gpubk-monitor.service
 ```
-
-同一个原子策略命令也可以允许用户省略共享显存预期：
-
-```bash
-sudo bk admin gpu-policy --allow-implicit-shared-memory --dry-run
-sudo bk admin gpu-policy --allow-implicit-shared-memory --yes
-```
-
-省略值会保留为 `auto`，不会写成 0；0 会错误表示任务完全不占显存。需要恢复严格策略时
-使用 `--require-shared-memory`。
 
 `--enable-all` 和 `--clear-priority` 可分别清空两项策略。若更新中断，不要删除
 `/etc/gpubk/config-update.json`；先运行
@@ -1106,7 +1122,6 @@ enable 链接。GPUBK 负责安全写入和恢复 unit 文件；部署步骤仍�
   "data_dir": "/data2/shared/bk",
   "gpu_count": 8,
   "slot_minutes": 5,
-  "max_shared_users": 4,
   "disabled_gpus": [7],
   "gpu_priority": {"6": 10},
   "container_attribution_groups": [],
@@ -1122,7 +1137,6 @@ enable 链接。GPUBK 负责安全写入和恢复 unit 文件；部署步骤仍�
   "usage_hourly_retention_days": 1500,
   "usage_daily_retention_days": 0,
   "usage_event_retention_days": 365,
-  "require_shared_memory": false,
   "shared_memory_reserve_mb": 512,
   "job_log_retention_days": 30,
   "job_log_max_mb": 64,
@@ -1177,8 +1191,9 @@ XDG state 目录中，只有受限的任务状态更新通过 broker 写回公�
 任一守护进程返回 `78` 都表示其生效策略与台账不一致。不要改限制后盲目重试；先检查
 `bk config`，修复可信配置，必要时重新安装固化配置的 service，再启动守护进程。
 
-`max_shared_users` 为兼容旧配置保留，现表示每张 GPU 的整数 shared slot 上限；
-旧预约没有 `share_units` 字段时按 1 个 slot 读取。
+`share_request_ttl_minutes`（默认 30，`BK_SHARE_REQUEST_TTL_MINUTES`）是共享或 exclusive
+请求等待答复的时长。旧的 `max_shared_users` 和 `require_shared_memory` 配置项会被忽略并
+给出警告，请删除。
 
 `slot_minutes` 控制预约开始时间和持续时间的粒度，默认值为 `5`；可选择 1 到 60
 之间能够整除一小时的整数。单用户或测试环境可用 `BK_SLOT_MINUTES` 覆盖。多人服务器
@@ -1265,9 +1280,9 @@ CUDA 可用的稳定 GPU 标识及进程级利用率。拓扑不匹配、缺少�
 
 ```bash
 export BK_DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gpubk-demo.XXXXXX")"
-export BK_GPU_COUNT=4 BK_MAX_SHARED_USERS=4
+export BK_GPU_COUNT=4
 bk t
-bk 1 30m --share 3
+bk s 1 30m
 ```
 
 示例会先创建权限私有的目录，因此在 `/tmp` 由符号链接提供的系统上也能运行。此时

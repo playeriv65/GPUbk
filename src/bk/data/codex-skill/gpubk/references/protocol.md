@@ -9,10 +9,14 @@ audit-tail response uses `schema_version: "gpubk.audit.v1"`; worker liveness use
 ```bash
 bk agent context --compact
 bk info --compact
-bk agent recommend COUNT DURATION [--mode s|x] [--start ISO] [--gpu 0,1 | --exclude-gpu 7] [--model TEXT] [--mem 12g] [--share SLOTS] [--cpus 8] [--ram 32g] --compact
-bk COUNT DURATION [--mem 12g] [--share SLOTS] [--cpus 8] [--ram 32g] --op-id ID --json
-bk agent edit RESERVATION --duration 2h [--share SLOTS] [--cpus 8] [--ram 32g] --op-id ID --compact
+bk agent recommend COUNT DURATION [--mode s|x] [--start ISO] [--gpu 0,1 | --exclude-gpu 7] [--model TEXT] [--mem 12g] [--cpus 8] [--ram 32g] --compact
+bk COUNT DURATION [--mem 12g] [--cpus 8] [--ram 32g] --op-id ID --json
+bk agent edit RESERVATION --duration 2h [--cpus 8] [--ram 32g] --op-id ID --compact
 bk agent cancel RESERVATION --compact
+bk agent requests [--all]
+bk agent accept REQUEST
+bk agent decline REQUEST
+bk agent request-cancel REQUEST
 bk l --json
 bk j --json
 bk j --cleanup --json
@@ -71,7 +75,6 @@ Recommendation fields:
   active policy and is also not current.
 - `gpu_details`: live status, predicted recent load, reservation pressure, physical free VRAM, and projected reservation headroom.
 - `nearest_available`: suggestion only when an exact request is unavailable.
-- `share_units_per_gpu` and `share_capacity_units_per_gpu`: integer admission slots requested and available on each GPU. Missing request fields on legacy reservations mean one slot.
 - `bk usage now --json` (`kind=usage-now`): the monitor's current occupancy, all users. `episodes` holds one entry per user and GPU: `kind=unbooked` (a process runs with no booking covering it) or `kind=idle` (a booking covers the GPU and its holder has no process there), each with `episode_id`, `since`, `last_sample_at` and, for idle, `reservation_id`. `ended` lists finished episodes of the last 24 h with `ended_at` and `end_reason` (`used_again`, `released`, `expired`, `stopped`, `booked`, `monitor-gap`). `fresh` is false when the monitor heartbeat or the document is stale; then nothing is known. The monitor also samples right after a ledger change and at reservation start/end, so the list does not lag a booking by a whole interval. Per-minute `usage samples` rows are statistics only.
 - `unbooked_users_on_gpus` (booking results): GPU index to the other users running there now with no booking on it; the booking itself succeeded.
 - `warnings`: incomplete history, live-busy device, memory assumption, or allocator fallback.
@@ -109,7 +112,7 @@ privacy-safe `reservation`, per-GPU `allocation.selected` explanations, allocato
 `worker`, and warnings. `worker` is the current `gpubk.worker.v1` result for a scheduled command
 and `null` when the reservation has no command. Only `worker.running=true` together with
 `lease_held=true` and `instance_match=true` proves that unattended launch is currently available.
-Status is `created`, `updated`, `queued`, or retry-safe `exists`.
+Status is `created`, `updated`, `queued`, `pending_request`, or retry-safe `exists`. `pending_request` means a share or exclusive request was filed instead of a booking; the result carries `request` and no reservation exists yet.
 For an exact committed create/edit replay, `allocator.source=idempotent-replay`: GPUBK did not rerun
 GPU telemetry, history loading, the external allocator, or private-spec creation. Unless advice was
 already supplied by the in-process caller, `allocation.selected.live_status=unknown` and load
@@ -128,7 +131,11 @@ only to terminal private job logs.
 matching `events` in chronological order, and a nullable `warning`. It reads backward with bounded
 memory, scans at most 64 MiB, skips malformed records, and never accepts a UID argument.
 
-`share` accepts only an integer from 1 through `shared_capacity_units_per_gpu`. It controls scheduling admission and inferred VRAM, not hardware-enforced compute bandwidth. Explicit `expected_memory` remains the actual per-GPU estimate and is not multiplied by share slots.
+## Share Requests
+
+Sharing is a peer relation with no per-GPU limit. A shared booking that overlaps an exclusive reservation files a pending request instead (`status=pending_request`); `bk edit ID --exclusive` on a shared reservation does the same when other users share the window. Every holder of an overlapping reservation must accept; one decline voids it. IDs are the request id or a unique prefix. Shared VRAM admission sums only explicit `expected_memory`; nothing is inferred.
+
+`list_gpu_share_requests(include_closed)` / `bk agent requests [--all]` returns `kind=share_requests` with `incoming` and `outgoing` lists. `respond_to_gpu_share_request(request_id, accept)` / `bk agent accept|decline ID` returns `kind=share_request_result` with `action`, `request`, `applied`, `warning`. `cancel_my_gpu_share_request(request_id)` / `bk agent request-cancel ID` withdraws your own request. Request fields: `id`, `short_id`, `kind` (`share` or `exclusive`), `status` (`pending`, `accepted`, `declined`, `expired`, `cancelled`, `void`), `requester`, `mine`, `incoming`, `my_response`, `gpus`, `start_at`, `end_at`, `target_reservation_ids`, `required_consenters`, `consents`, `waiting_on`, `created_at`, `expires_at`, `decided_at`, `reason`, `result_reservation_ids`. Pending incoming requests also appear as `pending_requests` in the context and login notice.
 
 ## Host Budgets And Shell Visibility
 
@@ -161,6 +168,7 @@ accessible devices. Visibility is cooperative and UID scoped.
 - `list_gpu_reservations`: active global or current-UID reservations.
 - `edit_my_gpu_booking`: idempotent current-UID edit; `operation_id` is required.
 - `cancel_my_gpu_booking`: current UID only.
+- `list_gpu_share_requests`, `respond_to_gpu_share_request`, `cancel_my_gpu_share_request`: share requests (see Share Requests).
 - `cleanup_my_job_specs`: idempotently prune only this UID's non-runnable private command specs.
 - `cleanup_my_job_logs`: idempotently apply this UID's terminal log retention and quota policy.
 - `read_my_job_log`: bounded current-UID private log tail.
@@ -272,8 +280,8 @@ unreferenced private spec, so integrations should retry the exact intent with th
 ID. The preflight replay can still confirm a committed command after its old working directory was
 removed; inspect `worker` and job state separately because execution may no longer be possible. New
 exact starts before the active booking slice and explicit edit starts in the past are rejected.
-Once a reservation starts, only its future end may change; start, GPUs, mode, slots, and memory
-remain immutable. A valid future edit start remains exact unless `allow_queue=true` is explicitly
+Once a reservation starts, only its future end may change; start, GPUs, and memory
+remain immutable; the mode changes only through `--shared` / `--exclusive` edits. A valid future edit start remains exact unless `allow_queue=true` is explicitly
 supplied to resolve a resource conflict.
 Each retained reservation keeps at most 256 idempotent edit intents so malformed automation cannot grow one hot record without bound. Recreate an unusually long-lived reservation before exceeding that limit.
 

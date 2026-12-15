@@ -75,7 +75,9 @@ ambiguous evidence retains the booking; reclamation never kills another user's
 process. See [reclamation](docs/RECLAIM.md).
 
 Plain `bk 2 1h` books exclusive by default (`bk server init --default-mode shared`
-changes that); `--share N`, `--mode shared` or `bk s ...` opts into sharing.
+changes that); `--mode shared` or `bk s ...` opts into sharing. Sharing is a peer relation
+with no per-GPU limit; asking to share a GPU held exclusively files a request the holder
+answers with `bk accept ID` or `bk decline ID` (`bk requests` lists them).
 
 See [rootless deployment](docs/ROOTLESS.md), [Bash integration](docs/SHELL.md)
 and [reclamation](docs/RECLAIM.md). See [validation evidence](docs/VALIDATION.md).
@@ -111,7 +113,7 @@ administrators get atomic storage, access control, monitoring, and audit history
 
 ## Highlights
 
-- Shared or exclusive reservations, automatic placement, and configurable time slots.
+- Shared or exclusive reservations (shared on an exclusive GPU needs the holder's consent), automatic placement, and configurable time slots.
 - Live GPU, process, memory, and utilization views without a web service.
 - Container-aware attribution with explicit verified, inferred, or ambiguous ownership.
 - Scheduled commands with automatic `CUDA_VISIBLE_DEVICES` selection.

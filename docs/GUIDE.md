@@ -89,6 +89,7 @@ bk st                # check live state
 bk l                 # list your reservations
 bk e 1               # guided edit with input recovery
 bk d 1               # cancel by list number or short ID
+bk req               # share requests waiting for you; bk accept ID / bk decline ID
 bk t                 # use the visual timeline
 ```
 
@@ -96,7 +97,7 @@ bk t                 # use the visual timeline
 
 Exclusive mode is the default unless the server sets `default_mode` to `shared`
 (`bk server init --default-mode shared`). Plain `bk 2 1h` books exclusive;
-`--share N`, `--mode shared` or `bk s ...` opts into sharing. `bk agent context` shows the
+`--mode shared` or `bk s ...` opts into sharing. `bk agent context` shows the
 effective `policy.default_mode`, and a recommendation echoes `request.mode`.
 
 ```bash
@@ -104,7 +105,6 @@ bk 1 30m                         # one GPU for 30 minutes
 bk book 1 30m                    # equivalent explicit command form
 bk 2 15m 5g                     # shorthand: 5 GiB expected VRAM per GPU
 bk 2 1h30m -m 12g               # 12 GiB expected VRAM per GPU
-bk 1 1h -s 2                    # request two integer shared slots per GPU
 bk s 1 2h -g 3                  # explicit shared mode on GPU 3
 bk 1 1h -e 2,3                  # automatic placement, except GPUs 2 and 3
 bk 2 1h --model "server edition" # two GPUs whose model name contains the text
@@ -135,7 +135,7 @@ Save common requests as per-user presets. Presets live in the user's private
 dynamic; `-g` or `-e` can explicitly pin or exclude devices.
 
 ```bash
-bk preset save train 2 4h 12g -s 2   # 2 GPUs, 2 shared slots, 12 GiB/GPU
+bk preset save train 2 4h 12g         # 2 GPUs, 12 GiB/GPU
 bk preset save debug 1 30m -x -g 0    # exclusive, fixed GPU 0
 bk p                                  # list presets
 bk p train                            # book the preset starting now (add --queue to wait)
@@ -143,7 +143,7 @@ bk preset delete train
 ```
 
 After three matching reservations, GPUBK suggests a preset. `bk add` also uses
-the most common recent mode, GPU count, duration, shared slots, and per-GPU VRAM
+the most common recent mode, GPU count, duration, and per-GPU VRAM
 as editable defaults. It never learns an incidental GPU assignment.
 
 Use `bk COMMAND --help` or `bk help COMMAND` for contextual help. Help never
@@ -186,20 +186,49 @@ Scheduling rules are intentionally small:
 - An exact new booking may use the current slice boundary or a future boundary. An
   earlier historical slice is rejected; retrying an already-applied operation ID still
   returns the original reservation.
-- Each GPU has `max_shared_users` integer shared slots. A shared booking uses one
-  slot by default; `--share 3` requests three slots on every selected GPU.
-  Capacity is checked independently in every overlapping booking interval.
-- Shared slots control admission and inferred VRAM, not hardware-enforced SM
-  bandwidth. Use MIG/MPS or device controls when physical partitioning is required.
-- Exclusive reservations cannot overlap anything.
+- Sharing is a peer relation: a GPU can have any number of shared reservations at the
+  same time. Sharing does not partition SM bandwidth; use MIG/MPS or device controls
+  when physical partitioning is required.
+- Exclusive reservations cannot overlap anything. A shared booking that overlaps an
+  exclusive one becomes a share request (see [Share requests](#share-requests)).
 - Positional `5g` and `--mem 5g` both mean expected VRAM **per GPU**. When it is
-  omitted, GPUBK uses a share-weighted estimate; administrators can require an
-  explicit value for all shared reservations.
+  omitted, nothing is inferred: shared VRAM admission sums only the declared values.
 - Times shown to users are local. The ledger stores UTC.
 
 Automatic placement considers reservations, physical free VRAM, current GPU
 processes, recent load, and near-future booking pressure. A process without a
 reservation is reported and avoided when another suitable GPU is free.
+
+### Share requests
+
+`bk s 1 1h` (or `--mode shared`) books directly when every overlapping reservation is
+shared. If an overlapping reservation is exclusive, GPUBK files a pending **share
+request** instead and prints its ID and who must accept (JSON: status
+`pending_request`, `request`). Every holder of an overlapping exclusive reservation must
+accept; when all have, those reservations become shared on the requested GPUs and the
+requester's shared reservation is created atomically. One decline voids the request. A
+request expires after `share_request_ttl_minutes` (default 30), is revalidated at the
+last consent (voided with a reason if the ledger changed), and duplicates are refused.
+
+```bash
+bk requests [--all]        # incoming and outgoing requests (aliases: req, rq; bk request list)
+bk accept ID               # ID is a request ID or unique prefix
+bk decline ID
+bk request cancel ID       # withdraw your own request
+```
+
+Pending incoming requests also appear in `bk st` and the login notice
+(`pending_requests` in its JSON). All four commands take `--json`.
+
+Switching mode is its own edit. `bk edit ID --shared` (exclusive to shared) is allowed at
+any time, also after the reservation started; with `-g` only those GPUs switch and a
+multi-GPU reservation is split. `bk edit ID --exclusive` (shared to exclusive) applies
+directly when no other user's shared reservation overlaps the remaining window. Otherwise
+it files an exclusive request that every other overlapping sharer must accept; on
+acceptance their overlapping portions are released (a started one ends now, rounded to
+the slice; a future one inside the window is cancelled; one sticking out on a side is
+trimmed; one covering both sides is split) and then your reservation becomes exclusive.
+A user's several reservations count as one consent.
 
 ## Inspect and Find Capacity
 
@@ -233,8 +262,8 @@ timeline shows bookings only. If the monitor sample is stale or the usage data
 cannot be read, the column stays empty and a warning is printed to stderr.
 
 Timeline cells have fixed width: `··` is free; `M1`-`M9` is total shared
-capacity used in a slice that includes one of your bookings; `S1`-`S9` is total
-shared capacity used only by others; and `MX`/`XX` are exclusive bookings.
+sharing users in a slice that includes one of your bookings; `S1`-`S9` is the number
+of sharing users when only others book the slice; and `MX`/`XX` are exclusive bookings.
 Narrow terminals
 wrap the timeline at whole-hour boundaries without reducing the requested
 resolution. A past `--from` is read-only and includes retained expired
@@ -249,7 +278,7 @@ do not trigger that private-directory probe.
 the same natural time forms, re-prompt an invalid field, support `back` and
 `cancel`, and show a local-time change summary before writing. Before start, all
 future fields may be edited. After start, elapsed time and resources are immutable;
-only the future end may change (`+30m`, `-15m`, `20:00`, or `total 2h`). `--queue`
+only the future end may change (and the mode, see Share requests) (`+30m`, `-15m`, `20:00`, or `total 2h`). `--queue`
 may resolve a resource conflict after a valid start, but never repairs an
 invalid past time. `bk slots` is read-only and prints a copyable command for its
 first option.
@@ -280,7 +309,6 @@ Useful TUI keys:
 | `Shift` + adjustment | Use a larger step when the terminal reports it |
 | `1`-`9` | Pick a GPU count and find the earliest valid slot from the search start |
 | `s`, `x` | Switch between shared and exclusive in Add/Edit |
-| `u` | Set the integer shared slots requested per GPU |
 | `f` | Find the earliest suitable GPUs from `NOW` or the manually selected start |
 | `o` | Find the nearest valid slot around the current cursor |
 | `g` | Find the earliest slot while keeping the selected GPUs fixed |
@@ -379,8 +407,8 @@ an explicitly accepted compatibility case.
 
 The worker can start multiple due commands concurrently, including legal shared
 reservations on the same GPU. Its effective limit is the smaller of
-`worker_max_parallel` (default 64) and `gpu_count * max_shared_users`; this keeps
-normal shared capacity from being accidentally serialized while retaining an
+`worker_max_parallel` (default 64) and the number of enabled GPUs; this keeps
+normal shared use from being accidentally serialized while retaining an
 administrator-controlled process safety cap. `bk worker --max-parallel N`
 overrides the cap for that invocation. `bk config` reports both values.
 
@@ -676,9 +704,10 @@ Agents should use the versioned JSON interface instead of parsing terminal text:
 ```bash
 bk agent context --compact
 bk agent recommend 2 1h30m --mem 12g --compact
-bk 2 1h30m --mem 12g --share 2 --op-id run-20260712-001 --json
+bk 2 1h30m --mem 12g --op-id run-20260712-001 --json
 bk agent edit 6e957ef1 --duration 2h --op-id edit-20260712-001 --compact
 bk agent cancel 6e957ef1 --compact
+bk agent requests                # share requests; also: accept ID, decline ID, request-cancel ID
 ```
 
 ### Who books: agent booking mode
@@ -1009,16 +1038,6 @@ sudo bk admin gpu-policy --disabled-gpus 7 --gpu-priority 6=10 --yes
 sudo systemctl start gpubk-broker.service gpubk-monitor.service
 ```
 
-The same atomic policy command can allow users to omit a shared VRAM estimate:
-
-```bash
-sudo bk admin gpu-policy --allow-implicit-shared-memory --dry-run
-sudo bk admin gpu-policy --allow-implicit-shared-memory --yes
-```
-
-An omitted value remains `auto`, not zero: zero would falsely claim that a job
-uses no VRAM. Use `--require-shared-memory` to restore the strict policy.
-
 Use `--enable-all` or `--clear-priority` to clear either policy. If power is lost
 during the update, leave `/etc/gpubk/config-update.json` in place and run
 `sudo bk admin gpu-policy --recover --dry-run`, followed by the same command with
@@ -1328,7 +1347,6 @@ socket policy in addition to scheduling settings:
   "data_dir": "/data2/shared/bk",
   "gpu_count": 8,
   "slot_minutes": 5,
-  "max_shared_users": 4,
   "disabled_gpus": [7],
   "gpu_priority": {"6": 10},
   "container_attribution_groups": [],
@@ -1344,7 +1362,6 @@ socket policy in addition to scheduling settings:
   "usage_hourly_retention_days": 1500,
   "usage_daily_retention_days": 0,
   "usage_event_retention_days": 365,
-  "require_shared_memory": false,
   "shared_memory_reserve_mb": 512,
   "job_log_retention_days": 30,
   "job_log_max_mb": 64,
@@ -1411,9 +1428,9 @@ Exit status `78` from either daemon means its effective policy differs from the
 ledger. Do not retry with altered limits; inspect `bk config`, repair the trusted
 configuration, reinstall captured service settings if necessary, then restart.
 
-`max_shared_users` is retained as the compatible configuration name; it now
-defines the integer shared-slot maximum per GPU. Old reservations without a
-`share_units` field consume one slot.
+`share_request_ttl_minutes` (default 30, `BK_SHARE_REQUEST_TTL_MINUTES`) is how long a
+share or exclusive request waits for answers. The former `max_shared_users` and
+`require_shared_memory` keys are ignored with a warning; delete them.
 
 `slot_minutes` controls booking start and duration granularity. It defaults to
 `5` and may be any divisor of one hour from 1 through 60. `BK_SLOT_MINUTES`
@@ -1520,9 +1537,9 @@ Booking and the TUI can run with simulated GPU count:
 
 ```bash
 export BK_DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gpubk-demo.XXXXXX")"
-export BK_GPU_COUNT=4 BK_MAX_SHARED_USERS=4
+export BK_GPU_COUNT=4
 bk t
-bk 1 30m --share 3
+bk s 1 30m
 ```
 
 The private directory is created before GPUBK starts, so the example also works

@@ -1,5 +1,17 @@
 # Upgrading GPUBK
 
+## Share requests and ledger version 2
+
+- The ledger schema is now version 2. The first write by a new client migrates it: it adds
+  `share_requests` and drops `share_units` and the policy keys
+  `max_shared_reservations_per_gpu` and `require_shared_memory`. Older clients cannot read a
+  version 2 ledger, so upgrade every node that shares the ledger together.
+- `max_shared_users` and `require_shared_memory` in a configuration file are ignored with a
+  warning; delete them. `BK_MAX_SHARED_USERS` and `BK_REQUIRE_SHARED_MEMORY` are gone, as are
+  `--share` / `-s` and `bk admin gpu-policy --max-shared-users` / `--require-shared-memory`.
+  Shared VRAM admission sums only declared `--mem` values.
+- New setting `share_request_ttl_minutes` (default 30, `BK_SHARE_REQUEST_TTL_MINUTES`).
+
 ## Monitor cadence and server defaults
 
 - `monitor_pause_on_exclusive` was removed. A configuration that still contains it
