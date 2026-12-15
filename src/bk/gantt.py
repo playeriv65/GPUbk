@@ -84,8 +84,19 @@ def merged_bars(
         if end <= start:
             continue
         username = str(reservation.get("username") or "?")
+        mode = str(reservation.get("mode"))
+        pieces = [(start, end, mode)]
+        switched = reservation.get("exclusive_from")
+        if mode == "exclusive" and switched:
+            # Switched to exclusive mid-window: shared until then.
+            switch = parse_iso(str(switched)).astimezone()
+            if switch >= end:
+                pieces = [(start, end, "shared")]
+            elif switch > start:
+                pieces = [(start, switch, "shared"), (switch, end, mode)]
         for gpu in reservation.get("gpus", []):  # type: ignore[attr-defined]
-            spans.setdefault((gpu, username, str(reservation.get("mode"))), []).append((start, end))
+            for piece_start, piece_end, piece_mode in pieces:
+                spans.setdefault((gpu, username, piece_mode), []).append((piece_start, piece_end))
     bars = []
     for (gpu, username, mode), items in spans.items():
         items.sort()

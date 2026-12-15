@@ -29,7 +29,9 @@ from bk.config import (
 )
 from bk.granularity import floor_to_slot
 from bk.models import Actor, BookingError, BookingRequest, EditRequest
+from bk.models import MODE_EXCLUSIVE, MODE_SHARED
 from bk.scheduler import add_booking, cancel_booking, cancel_booking_as_admin, edit_booking
+from bk import share_requests
 from bk.storage import LedgerStore
 from bk.timeparse import to_iso, utc_now
 
@@ -184,6 +186,56 @@ class BrokerTests(unittest.TestCase):
                     peer["uid"] = os.geteuid() + 1
                     with self.assertRaisesRegex(BookingError, "only the broker owner"):
                         add_booking(store, config, request)
+
+    def test_broker_owner_may_answer_and_cancel_requests_for_another_user(self):
+        import pwd
+        from unittest import mock
+
+        from bk.identity import ACT_AS_ENV
+
+        other = next(
+            entry for entry in pwd.getpwall() if entry.pw_uid != os.geteuid()
+        )
+        owner = Actor(os.geteuid(), "owner")
+        user = Actor(other.pw_uid, other.pw_name)
+        with tempfile.TemporaryDirectory() as tmp:
+            peer = {"uid": os.geteuid()}
+            config, server = self.setup_broker(Path(tmp), peer)
+            store = BrokerLedgerStore(config)
+            start = floor_to_slot(utc_now(), config.slot_minutes) + timedelta(
+                minutes=config.slot_minutes
+            )
+
+            def booking(actor, mode, gpu):
+                return BookingRequest(
+                    actor=actor,
+                    count=1,
+                    duration_seconds=300,
+                    start_at=start,
+                    mode=mode,
+                    preferred_gpus=[gpu],
+                )
+
+            with RunningBroker(server, config.broker_socket):
+                with mock.patch.dict(os.environ, {ACT_AS_ENV: other.pw_name}):
+                    add_booking(store, config, booking(user, MODE_EXCLUSIVE, 0))
+                pending = add_booking(store, config, booking(owner, MODE_SHARED, 0)).request
+                with mock.patch.dict(os.environ, {ACT_AS_ENV: other.pw_name}):
+                    accepted = share_requests.respond_to_request(
+                        store, config, user, pending["id"], accept=True
+                    )
+                self.assertEqual(accepted["status"], "accepted")
+                self.assertEqual(
+                    [item["uid"] for item in accepted["consents"]], [other.pw_uid]
+                )
+
+                add_booking(store, config, booking(owner, MODE_EXCLUSIVE, 1))
+                with mock.patch.dict(os.environ, {ACT_AS_ENV: other.pw_name}):
+                    mine = add_booking(store, config, booking(user, MODE_SHARED, 1)).request
+                    cancelled = share_requests.cancel_request(
+                        store, config, user, mine["id"]
+                    )
+                self.assertEqual(cancelled["status"], "cancelled")
 
     def test_kernel_peer_uid_replaces_spoofed_actor_for_all_writes(self):
         with tempfile.TemporaryDirectory() as tmp:

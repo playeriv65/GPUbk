@@ -213,9 +213,11 @@ def _validate_reservation(
     end = _timestamp(reservation.get("end_at"), f"{path}.end_at")
     if start >= end:
         raise ValueError(f"{path}.end_at must be later than start_at")
-    for field in ("created_at", "updated_at"):
+    for field in ("created_at", "updated_at", "exclusive_from"):
         if reservation.get(field) is not None:
             _timestamp(reservation[field], f"{path}.{field}")
+    if reservation.get("exclusive_from") is not None and mode != MODE_EXCLUSIVE:
+        raise ValueError(f"{path}.exclusive_from requires exclusive mode")
 
     _optional_positive_integer(
         reservation.get("expected_memory_mb"),

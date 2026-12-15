@@ -73,10 +73,7 @@ def add_booking(
     expected_memory_mb = _normalize_expected_memory(request.expected_memory_mb)
     memory_capacities = _normalize_memory_capacities(request.gpu_memory_capacity_mb, config)
 
-    def mutate(ledger: dict):
-        now = utc_now()
-        changed = bind_ledger_policy(ledger, config)
-        changed = _maintain_ledger(ledger, now, config.ledger_retention_days) or changed
+    def mutate(ledger: dict, now: datetime, changed: bool):
         start = _normalize_start(request.start_at, request.allow_queue, now, config.slot_minutes)
         duration = timedelta(seconds=request.duration_seconds)
         end = booking_end(start, duration, now, config.slot_minutes)
@@ -270,7 +267,7 @@ def add_booking(
         log = _log_item(request.actor, "add", reservation, "ok", "queued" if queued else "created")
         return ledger, BookingResult(reservation, True, "queued" if queued else "created", queued), [log], True
 
-    return store.transaction(mutate)
+    return maintained_transaction(store, config, mutate)
 
 
 def find_applied_create(
@@ -432,10 +429,7 @@ def cancel_booking_as_admin(
         {"reservation_id": reservation_id, "reason": reason},
     )
 
-    def mutate(ledger: dict):
-        now = utc_now()
-        changed = bind_ledger_policy(ledger, config)
-        changed = _maintain_ledger(ledger, now, config.ledger_retention_days) or changed
+    def mutate(ledger: dict, now: datetime, changed: bool):
         reservation = _find_reservation(ledger, reservation_id)
         if reservation is None:
             raise BookingError("reservation not found")
@@ -494,7 +488,7 @@ def cancel_booking_as_admin(
         }
         return ledger, reservation, [log], True
 
-    return store.transaction(mutate)
+    return maintained_transaction(store, config, mutate)
 
 
 def _admin_cancellation_reason(value: object) -> str:
@@ -521,17 +515,14 @@ def edit_booking(
     op_id = _normalize_operation_id(request.op_id)
     operation_signature = _edit_operation_signature(request)
 
-    def mutate(ledger: dict):
-        now = utc_now()
-        changed = bind_ledger_policy(ledger, config)
-        changed = _maintain_ledger(ledger, now, config.ledger_retention_days) or changed
+    def mutate(ledger: dict, now: datetime, changed: bool):
         if op_id:
             applied = _find_applied_operation(ledger, request.actor.uid, op_id)
             if applied is not None:
                 action, existing, existing_signature = applied
                 if (
                     action != "edit"
-                    or existing.get("id") != request.reservation_id
+                    or not _continues_reservation(ledger, existing, request.reservation_id)
                     or existing_signature != operation_signature
                 ):
                     raise BookingError("operation ID was already used for a different write")
@@ -735,7 +726,7 @@ def edit_booking(
         )
         return ledger, BookingResult(reservation, True, "queued" if queued else "updated", queued), [log], True
 
-    return store.transaction(mutate)
+    return maintained_transaction(store, config, mutate)
 
 
 def _edit_started_reservation(
@@ -1675,6 +1666,24 @@ def _find_reservation(ledger: dict, reservation_id: str) -> Optional[dict]:
     return None
 
 
+def exclusive_start(record: dict) -> datetime:
+    """When an exclusive reservation starts to exclude others.
+
+    ``exclusive_from`` is set when a reservation is switched to exclusive after
+    its start; the pieces of released sharers run until then.
+    """
+    start = parse_iso(record["start_at"])
+    switched = record.get("exclusive_from")
+    return max(start, parse_iso(switched)) if switched else start
+
+
+def mode_in_slot(record: dict, slot_end: datetime) -> str:
+    """The mode a reservation holds in the slot ending at ``slot_end``."""
+    if record.get("mode") == MODE_EXCLUSIVE and slot_end <= exclusive_start(record):
+        return MODE_SHARED
+    return str(record.get("mode"))
+
+
 def find_policy_violations(ledger: dict, now: Optional[datetime] = None) -> List[dict]:
     active = list_active(ledger, now)
     issues: List[dict] = []
@@ -1691,11 +1700,14 @@ def _find_exclusive_overlap_violations(active: Sequence[dict]) -> List[dict]:
             overlap_gpus = sorted(set(left.get("gpus", [])) & set(right.get("gpus", [])))
             if not overlap_gpus:
                 continue
-            left_start = parse_iso(left["start_at"])
-            left_end = parse_iso(left["end_at"])
-            right_start = parse_iso(right["start_at"])
-            right_end = parse_iso(right["end_at"])
-            if not _overlaps(left_start, left_end, right_start, right_end):
+            # A reservation switched to exclusive mid-window is exclusive only
+            # from `exclusive_from`; sharers released then run until that slot.
+            overlap_start = max(
+                exclusive_start(item) if item.get("mode") == MODE_EXCLUSIVE else parse_iso(item["start_at"])
+                for item in (left, right)
+            )
+            overlap_end = min(parse_iso(left["end_at"]), parse_iso(right["end_at"]))
+            if overlap_start >= overlap_end:
                 continue
             for gpu in overlap_gpus:
                 issues.append(
@@ -1708,8 +1720,8 @@ def _find_exclusive_overlap_violations(active: Sequence[dict]) -> List[dict]:
                         "left_end_at": left.get("end_at"),
                         "right_start_at": right.get("start_at"),
                         "right_end_at": right.get("end_at"),
-                        "start_at": to_iso(max(left_start, right_start)),
-                        "end_at": to_iso(min(left_end, right_end)),
+                        "start_at": to_iso(overlap_start),
+                        "end_at": to_iso(overlap_end),
                     }
                 )
     return issues
@@ -1736,13 +1748,35 @@ def _expire_old_reservations(ledger: dict, now: datetime) -> bool:
     return changed
 
 
-def _maintain_ledger(ledger: dict, now: datetime, retention_days: int) -> bool:
+def maintained_transaction(store: LedgerStore, config: Config, body):
+    """Run ``body(ledger, now, changed)`` after binding policy and expiring old state.
+
+    Whatever the maintenance changed or logged (expired reservations and
+    requests, retention) is committed together with the body's own result.
+    """
+
+    def mutate(ledger: dict):
+        now = utc_now()
+        changed = bind_ledger_policy(ledger, config)
+        maintained, maintenance_logs = _maintain_ledger(
+            ledger, now, config.ledger_retention_days
+        )
+        new_ledger, result, logs, changed = body(ledger, now, changed or maintained)
+        return new_ledger, result, [*maintenance_logs, *logs], changed
+
+    return store.transaction(mutate)
+
+
+def _maintain_ledger(
+    ledger: dict, now: datetime, retention_days: int
+) -> Tuple[bool, List[dict]]:
     from . import share_requests
 
     changed = _expire_old_reservations(ledger, now)
-    changed = share_requests.maintain_requests(ledger, now, retention_days) or changed
+    request_changed, logs = share_requests.maintain_requests(ledger, now, retention_days)
+    changed = request_changed or changed
     if retention_days <= 0:
-        return changed
+        return changed, logs
     cutoff = now - timedelta(days=retention_days)
     retained = []
     for reservation in ledger.get("reservations", []):
@@ -1760,7 +1794,7 @@ def _maintain_ledger(ledger: dict, now: datetime, retention_days: int) -> bool:
             changed = True
     if len(retained) != len(ledger.get("reservations", [])):
         ledger["reservations"] = retained
-    return changed
+    return changed, logs
 
 
 def _normalize_preferred_gpus(gpus: Optional[Sequence[int]]) -> Optional[List[int]]:
@@ -2010,6 +2044,21 @@ def _operation_signature(kind: str, payload: dict) -> str:
         separators=(",", ":"),
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _continues_reservation(ledger: dict, record: dict, reservation_id: str) -> bool:
+    """Whether ``record`` is the reservation or a piece split off from it.
+
+    A mode switch on a GPU subset records its edit on the split-off piece.
+    """
+    by_id = {item.get("id"): item for item in ledger.get("reservations", [])}
+    seen = set()
+    while record is not None and record.get("id") not in seen:
+        if record.get("id") == reservation_id:
+            return True
+        seen.add(record.get("id"))
+        record = by_id.get(record.get("split_from"))
+    return False
 
 
 def _find_applied_operation(

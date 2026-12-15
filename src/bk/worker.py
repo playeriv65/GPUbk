@@ -52,6 +52,7 @@ from .models import (
 from .policy import DaemonPolicyError, PolicyGuardedLedgerStore
 from .storage import LedgerStore
 from .scheduler import list_active
+from .share_requests import pending_job_spec_ids
 from .timeparse import parse_iso, to_iso, utc_now
 
 
@@ -310,6 +311,12 @@ def cleanup_job_specs(
                 continue
             needed = _job_spec_is_needed(reservation, job, current)
             references[spec_id] = references.get(spec_id, False) or needed
+
+        for spec_id in pending_job_spec_ids(ledger, actor.uid):
+            try:
+                references[str(uuid.UUID(spec_id))] = True
+            except ValueError:
+                continue
 
         removed = 0
         retained = 0

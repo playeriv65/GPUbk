@@ -21,6 +21,7 @@ from .host_resources import normalize_host_budget
 from .models import (
     MODE_EXCLUSIVE,
     MODE_SHARED,
+    REQUEST_CANCELLED,
     Actor,
     BookingError,
     BookingRequest,
@@ -44,6 +45,7 @@ from .scheduler import (
 from .share_requests import (
     cancel_request,
     list_requests,
+    pending_job_spec_ids,
     public_request,
     respond_to_request,
 )
@@ -539,7 +541,19 @@ def submit_request_response(
 def submit_request_cancellation(
     config: Config, store: LedgerStore, actor: Actor, request_id: str
 ) -> dict:
-    return cancel_request(store, config, actor, request_id)
+    request = cancel_request(store, config, actor, request_id)
+    job = request.get("reservation", {}).get("job")
+    if (
+        isinstance(job, dict)
+        and job.get("spec_id")
+        and request.get("status") == REQUEST_CANCELLED
+        and actor.uid == os.getuid()
+    ):
+        # The command will never run: drop its private spec now. Requests that
+        # others close (declined, expired, void) are swept by the requester's
+        # orphan cleanup.
+        _cleanup_unreferenced_job_spec(config, store, str(job["spec_id"]))
+    return request
 
 
 def submit_cancellation(
@@ -604,7 +618,7 @@ def _cleanup_unreferenced_job_spec(
         and isinstance(reservation.get("job"), dict)
         and reservation["job"].get("spec_id") == spec_id
         for reservation in ledger.get("reservations", [])
-    )
+    ) or spec_id in pending_job_spec_ids(ledger)
     if referenced:
         _append_store_warning(store, prior_warning, load_warning)
         return

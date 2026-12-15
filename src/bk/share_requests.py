@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .config import Config
 from .gpu_access import config_for_uid
+from .host_resources import host_budget_conflict
 from .granularity import ceil_to_slot, floor_to_slot
 from .models import (
     JOB_CANCELLED,
@@ -50,19 +51,18 @@ from .models import (
     BookingResult,
     EditRequest,
 )
-from .policy import bind_ledger_policy
 from .schedule_index import ReservationIndex
 from .scheduler import (
     _append_edit_history,
     _availability_detail_indexed,
     _find_reservation,
     _log_item,
-    _maintain_ledger,
     _operation_signature,
     _overlaps,
     _reservation_edit_state,
     booking_policy_conflict,
     exclusive_holders_on_gpu,
+    maintained_transaction,
 )
 from .storage import LedgerStore
 from .timeparse import format_local, format_local_range, parse_iso, to_iso, utc_now
@@ -186,6 +186,25 @@ def pending_request_lines(ledger: dict, uid: int, now: Optional[datetime] = None
     return [request_summary(view) for view in pending_incoming(ledger, uid, now)]
 
 
+def pending_job_spec_ids(ledger: dict, uid: Optional[int] = None) -> Dict[str, int]:
+    """Private job specs (spec ID to requester UID) that pending requests will use.
+
+    A request carrying a scheduled command keeps its spec until it is applied;
+    once it closes unapplied the spec is no longer referenced.
+    """
+    found: Dict[str, int] = {}
+    for request in ledger.get("share_requests", []):
+        if request.get("status") != REQUEST_PENDING:
+            continue
+        job = request.get("reservation", {}).get("job")
+        if not isinstance(job, dict) or not job.get("spec_id"):
+            continue
+        requester = int(request["requester_uid"])
+        if uid is None or requester == uid:
+            found[str(job["spec_id"])] = requester
+    return found
+
+
 def find_request_replay(
     ledger: dict, uid: int, op_id: str, signature: str
 ) -> Optional[dict]:
@@ -214,9 +233,15 @@ def find_request(ledger: dict, request_id: str) -> Optional[dict]:
     return matches[0] if matches else None
 
 
-def maintain_requests(ledger: dict, now: datetime, retention_days: int) -> bool:
-    """Expire overdue pending requests and drop old closed ones."""
+def maintain_requests(
+    ledger: dict, now: datetime, retention_days: int
+) -> Tuple[bool, List[dict]]:
+    """Expire overdue pending requests and drop old closed ones.
+
+    Returns whether the ledger changed and the audit entries for the expiries.
+    """
     changed = False
+    logs: List[dict] = []
     requests = ledger.setdefault("share_requests", [])
     for request in requests:
         if (
@@ -226,6 +251,14 @@ def maintain_requests(ledger: dict, now: datetime, retention_days: int) -> bool:
             request["status"] = REQUEST_EXPIRED
             request["decided_at"] = to_iso(now)
             request["reason"] = "not answered in time"
+            logs.extend(
+                _decision_logs(
+                    Actor(int(request["requester_uid"]), request["requester_username"]),
+                    request,
+                    "request-expire",
+                    request["reason"],
+                )
+            )
             changed = True
     if retention_days > 0:
         cutoff = now - timedelta(days=retention_days)
@@ -238,7 +271,7 @@ def maintain_requests(ledger: dict, now: datetime, retention_days: int) -> bool:
         if len(retained) != len(requests):
             ledger["share_requests"] = retained
             changed = True
-    return changed
+    return changed, logs
 
 
 # --------------------------------------------------------------------------
@@ -375,6 +408,7 @@ def _propose_exclusive_request(
     )
     for record in others:
         _require_splittable(record, set(gpus), "exclusive")
+        _require_releasable(record, set(gpus), window)
     return _store_request(
         ledger,
         config,
@@ -538,6 +572,7 @@ def switch_mode(
     if new_mode == MODE_SHARED:
         target, logs = _carve_gpus(ledger, reservation, set(subset), actor, now)
         target["mode"] = MODE_SHARED
+        target.pop("exclusive_from", None)
         return _finish_switch(ledger, target, actor, now, op_id, operation_signature, before, logs, "now shared")
 
     window = _remaining_window(reservation, config, now)
@@ -562,7 +597,7 @@ def switch_mode(
             True,
         )
     target, logs = _carve_gpus(ledger, reservation, set(subset), actor, now)
-    target["mode"] = MODE_EXCLUSIVE
+    _make_exclusive(target, window[0])
     return _finish_switch(ledger, target, actor, now, op_id, operation_signature, before, logs, "now exclusive")
 
 
@@ -585,6 +620,19 @@ def _finish_switch(
         _log_item(actor, "edit", target, "ok", message, operation_id=history_op_id)
     )
     return ledger, BookingResult(target, True, "updated"), logs, True
+
+
+def _make_exclusive(record: dict, since: datetime) -> None:
+    """Switch to exclusive; others released for it run until ``since``.
+
+    ``exclusive_from`` is recorded only when that is after the reservation's
+    start, i.e. the switch happened while it was running.
+    """
+    record["mode"] = MODE_EXCLUSIVE
+    if since > parse_iso(record["start_at"]):
+        record["exclusive_from"] = to_iso(since)
+    else:
+        record.pop("exclusive_from", None)
 
 
 def _remaining_window(
@@ -644,10 +692,7 @@ def respond_to_request(
         return broker(actor, request_id, accept)
     config = config_for_uid(config, actor.uid)
 
-    def mutate(ledger: dict):
-        now = utc_now()
-        changed = bind_ledger_policy(ledger, config)
-        changed = _maintain_ledger(ledger, now, config.ledger_retention_days) or changed
+    def mutate(ledger: dict, now: datetime, changed: bool):
         request = find_request(ledger, request_id)
         if request is None:
             raise BookingError("request not found")
@@ -683,7 +728,7 @@ def respond_to_request(
         assert trial_request is not None
         try:
             applied_logs = _apply_request(trial, config, trial_request, now)
-        except _Void as exc:
+        except (_Void, BookingError) as exc:
             request["status"] = REQUEST_VOID
             request["decided_at"] = to_iso(now)
             request["reason"] = str(exc)
@@ -692,7 +737,7 @@ def respond_to_request(
         logs.extend(applied_logs)
         return trial, copy.deepcopy(trial_request), logs, True
 
-    return store.transaction(mutate)
+    return maintained_transaction(store, config, mutate)
 
 
 def cancel_request(
@@ -704,10 +749,7 @@ def cancel_request(
         return broker(actor, request_id)
     config = config_for_uid(config, actor.uid)
 
-    def mutate(ledger: dict):
-        now = utc_now()
-        changed = bind_ledger_policy(ledger, config)
-        changed = _maintain_ledger(ledger, now, config.ledger_retention_days) or changed
+    def mutate(ledger: dict, now: datetime, changed: bool):
         request = find_request(ledger, request_id)
         if request is None or int(request["requester_uid"]) != actor.uid:
             raise BookingError("request not found")
@@ -723,7 +765,7 @@ def cancel_request(
         logs = _decision_logs(actor, request, "request-cancel", "cancelled")
         return ledger, copy.deepcopy(request), logs, True
 
-    return store.transaction(mutate)
+    return maintained_transaction(store, config, mutate)
 
 
 def _decision_logs(actor: Actor, request: dict, action: str, message: str) -> List[dict]:
@@ -827,6 +869,14 @@ def _apply_share(
     if policy_reason:
         raise _Void(policy_reason)
     targets = _check_targets(ledger, request)
+    budget = {
+        key: request["reservation"][key]
+        for key in ("host_cpus", "host_memory_mb")
+        if key in request["reservation"]
+    }
+    host_reason = host_budget_conflict(ledger, config, effective_start, end, budget)
+    if host_reason:
+        raise _Void(host_reason)
     index = ReservationIndex.from_ledger(ledger, now)
     current = {
         str(item.record["id"])
@@ -958,7 +1008,7 @@ def _apply_exclusive(
     before = _reservation_edit_state(record)
     target, split_logs = _carve_gpus(ledger, record, set(gpus), requester, now)
     logs.extend(split_logs)
-    target["mode"] = MODE_EXCLUSIVE
+    _make_exclusive(target, window[0])
     target["updated_at"] = to_iso(now)
     history_op_id = _append_edit_history(
         target,

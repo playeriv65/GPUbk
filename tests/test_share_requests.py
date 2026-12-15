@@ -1,4 +1,6 @@
 import contextlib
+import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -6,7 +8,9 @@ from pathlib import Path
 from unittest import mock
 
 from bk import share_requests
+from bk.advisor import build_gpu_advice
 from bk.config import Config
+from bk.gpu import GpuSnapshot
 from bk.ledger_schema import validate_ledger_document
 from bk.models import (
     MODE_EXCLUSIVE,
@@ -26,9 +30,11 @@ from bk.models import (
     BookingRequest,
     EditRequest,
 )
-from bk.scheduler import add_booking, edit_booking
+from bk.scheduler import add_booking, edit_booking, find_policy_violations, mode_in_slot
+from bk.service import submit_booking, submit_request_cancellation
 from bk.storage import LedgerStore
-from bk.timeparse import parse_iso, utc_now
+from bk.timeparse import parse_iso, to_iso, utc_now
+from bk.worker import cleanup_job_specs, job_spec_path
 
 
 def ceil_5m(value):
@@ -245,8 +251,10 @@ class ShareRequestTests(unittest.TestCase):
         self.assertEqual(self.record(holder["id"])["mode"], MODE_EXCLUSIVE)
 
         ledger = {"share_requests": [dict(request)]}
-        self.assertTrue(share_requests.maintain_requests(ledger, late, 30))
+        changed, logs = share_requests.maintain_requests(ledger, late, 30)
+        self.assertTrue(changed)
         self.assertEqual(ledger["share_requests"][0]["status"], REQUEST_EXPIRED)
+        self.assertEqual({item["action"] for item in logs}, {"request-expire"})
 
     def test_cancel_and_accept_permissions(self):
         holder = self.book(1001, MODE_EXCLUSIVE, gpus=[0]).reservation
@@ -482,6 +490,245 @@ class ShareRequestTests(unittest.TestCase):
         ledger["share_requests"][0]["status"] = "bogus"
         with self.assertRaisesRegex(ValueError, "status"):
             validate_ledger_document(ledger)
+
+    # -- review fixes ----------------------------------------------------
+
+    def test_exclusive_switch_records_when_it_took_effect(self):
+        mine = self.book(1001, MODE_SHARED, gpus=[0]).reservation
+        other = self.book(1002, MODE_SHARED, gpus=[0]).reservation
+        now = self.start + minutes(7)
+        with self.clock(now):
+            request = self.edit(1001, mine["id"], mode=MODE_EXCLUSIVE).request
+            self.accept(1002, request["id"])
+            ledger = self.store.load()
+        final = self.record(mine["id"])
+        switched = self.start + minutes(10)
+        self.assertEqual(final["exclusive_from"], to_iso(switched))
+        self.assertEqual(parse_iso(self.record(other["id"])["end_at"]), switched)
+        # The released sharer runs until the slot boundary: not a violation.
+        self.assertEqual(find_policy_violations(ledger, now), [])
+        self.assertEqual(mode_in_slot(final, switched), MODE_SHARED)
+        self.assertEqual(mode_in_slot(final, switched + minutes(5)), MODE_EXCLUSIVE)
+        self.assert_ledger_valid()
+
+    def test_overlap_before_exclusive_from_is_not_reported_but_after_is(self):
+        mine = self.book(1001, MODE_SHARED, gpus=[0]).reservation
+        other = self.book(1002, MODE_SHARED, gpus=[0], duration=30).reservation
+        ledger = self.store.load()
+        for item in ledger["reservations"]:
+            if item["id"] == mine["id"]:
+                item["mode"] = MODE_EXCLUSIVE
+                item["exclusive_from"] = to_iso(self.start + minutes(10))
+        issues = find_policy_violations(ledger, self.start)
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["start_at"], to_iso(self.start + minutes(10)))
+        self.assertEqual(issues[0]["end_at"], other["end_at"])
+
+    def test_direct_switch_sets_and_shared_switch_clears_exclusive_from(self):
+        mine = self.book(1001, MODE_SHARED, gpus=[0]).reservation
+        with self.clock(self.start + minutes(7)):
+            self.edit(1001, mine["id"], mode=MODE_EXCLUSIVE)
+            self.assertEqual(
+                self.record(mine["id"])["exclusive_from"], to_iso(self.start + minutes(10))
+            )
+            self.assert_ledger_valid()
+            self.edit(1001, mine["id"], mode=MODE_SHARED)
+        self.assertNotIn("exclusive_from", self.record(mine["id"]))
+
+    def test_exclusive_from_requires_exclusive_mode_in_the_ledger(self):
+        self.book(1001, MODE_SHARED, gpus=[0])
+        ledger = self.store.load()
+        ledger["reservations"][0]["exclusive_from"] = to_iso(self.start)
+        with self.assertRaisesRegex(ValueError, "exclusive_from"):
+            validate_ledger_document(ledger)
+
+    def test_apply_share_is_void_when_the_host_budget_no_longer_fits(self):
+        self.config = Config(
+            data_dir=Path(self.tmp.name),
+            gpu_count=2,
+            host_cpu_capacity=4,
+            default_host_cpus=1,
+        )
+
+        def booking(uid, gpus, cpus):
+            return add_booking(
+                self.store,
+                self.config,
+                BookingRequest(
+                    actor=self.actor(uid),
+                    count=1,
+                    duration_seconds=3600,
+                    start_at=self.start,
+                    mode=MODE_EXCLUSIVE if uid == 1001 else MODE_SHARED,
+                    preferred_gpus=gpus,
+                    host_cpus=cpus,
+                ),
+            )
+
+        booking(1001, [0], 1)
+        request = booking(1002, [0], 2).request
+        self.assertIsNotNone(request)
+        booking(1003, [1], 3)  # 1 + 3 fits; with the pending 2 it no longer does.
+        accepted = self.accept(1001, request["id"])
+        self.assertEqual(accepted["status"], REQUEST_VOID)
+        self.assertIn("host_cpus", accepted["reason"])
+        self.assertEqual([item["uid"] for item in self.active(1002)], [])
+
+    def test_exclusive_request_is_refused_up_front_when_it_could_only_void(self):
+        mine = self.book(1001, MODE_SHARED, gpus=[0], offset=20, duration=20).reservation
+        other = add_booking(
+            self.store,
+            self.config,
+            BookingRequest(
+                actor=self.actor(1002),
+                count=1,
+                duration_seconds=3600,
+                start_at=self.start,
+                mode=MODE_SHARED,
+                preferred_gpus=[0],
+                job_spec_id="11111111-1111-4111-8111-111111111111",
+                job_digest="a" * 64,
+                job_summary="job",
+            ),
+        ).reservation
+        with self.assertRaisesRegex(BookingError, "carries a scheduled command"):
+            self.edit(1001, mine["id"], mode=MODE_EXCLUSIVE)
+        self.assertEqual(self.store.load()["share_requests"], [])
+        self.assertEqual(self.record(other["id"])["status"], STATUS_ACTIVE)
+
+    def test_expiry_is_written_to_the_audit_log(self):
+        self.book(1001, MODE_EXCLUSIVE, gpus=[0])
+        request = self.book(1002, MODE_SHARED, gpus=[0]).request
+        late = parse_iso(request["expires_at"]) + minutes(1)
+        with self.clock(late):
+            self.book(1004, MODE_SHARED, offset=300, gpus=[1])
+        for uid in (1001, 1002):
+            actions = [
+                item["action"]
+                for item in self.store.recent_logs(uid, 50)
+                if item.get("request_id") == request["id"]
+            ]
+            self.assertIn("request-expire", actions)
+
+    def test_retrying_a_subset_switch_to_shared_replays_the_result(self):
+        mine = self.book(1001, MODE_EXCLUSIVE, count=2, gpus=[0, 1]).reservation
+        first = self.edit(
+            1001, mine["id"], mode=MODE_SHARED, preferred_gpus=[0], op_id="switch-1"
+        )
+        self.assertTrue(first.created)
+        again = self.edit(
+            1001, mine["id"], mode=MODE_SHARED, preferred_gpus=[0], op_id="switch-1"
+        )
+        self.assertFalse(again.created)
+        self.assertEqual(again.reservation["id"], first.reservation["id"])
+        with self.assertRaisesRegex(BookingError, "different write"):
+            self.edit(
+                1001, mine["id"], mode=MODE_SHARED, preferred_gpus=[1], op_id="switch-1"
+            )
+
+    def test_error_while_applying_closes_the_request_as_void(self):
+        holder = self.book(1001, MODE_EXCLUSIVE, gpus=[0]).reservation
+        request = self.book(1002, MODE_SHARED, gpus=[0]).request
+        with mock.patch(
+            "bk.share_requests._apply_share",
+            side_effect=BookingError("edit history limit reached"),
+        ):
+            closed = self.accept(1001, request["id"])
+        self.assertEqual(closed["status"], REQUEST_VOID)
+        self.assertIn("edit history limit", closed["reason"])
+        self.assertEqual(self.stored_request(request["id"])["status"], REQUEST_VOID)
+        self.assertEqual(self.record(holder["id"])["mode"], MODE_EXCLUSIVE)
+        actions = [
+            item["action"]
+            for item in self.store.recent_logs(1002, 50)
+            if item.get("request_id") == request["id"]
+        ]
+        self.assertIn("request-void", actions)
+
+
+class ShareRequestJobSpecTests(unittest.TestCase):
+    """A booking with a scheduled command keeps its private spec while a request waits."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.config = Config(
+            data_dir=Path(self.tmp.name),
+            gpu_count=1,
+            job_log_dir=Path(self.tmp.name) / "jobs",
+        )
+        self.store = LedgerStore(self.config.data_dir)
+        self.start = ceil_5m(utc_now() + timedelta(days=1))
+        self.me = Actor(os.getuid(), "me")
+        self.holder = Actor(os.getuid() + 1, "holder")
+        self.advice = build_gpu_advice(
+            self.config,
+            snapshots=[
+                GpuSnapshot(0, "idle", memory_used_mb=0, memory_total_mb=24000, source="simulation")
+            ],
+            history={},
+            at=utc_now(),
+        )
+        add_booking(
+            self.store,
+            self.config,
+            BookingRequest(
+                actor=self.holder,
+                count=1,
+                duration_seconds=3600,
+                start_at=self.start,
+                mode=MODE_EXCLUSIVE,
+            ),
+        )
+        submission = submit_booking(
+            self.config,
+            self.store,
+            self.me,
+            count=1,
+            duration_seconds=1800,
+            start_at=self.start,
+            mode=MODE_SHARED,
+            command_argv=[sys.executable, "-c", "pass"],
+            working_directory=self.tmp.name,
+            allow_queue=False,
+            advice=self.advice,
+        )
+        self.request = submission.result.request
+        self.spec_id = self.request["reservation"]["job"]["spec_id"]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def spec_exists(self):
+        return job_spec_path(self.config, self.spec_id).exists()
+
+    def test_spec_survives_while_the_request_is_pending_and_the_accept_uses_it(self):
+        self.assertEqual(self.request["status"], REQUEST_PENDING)
+        self.assertTrue(self.spec_exists())
+        cleanup_job_specs(self.config, self.store, self.me, orphan_grace_seconds=0)
+        self.assertTrue(self.spec_exists())
+
+        accepted = share_requests.respond_to_request(
+            self.store, self.config, self.holder, self.request["id"], accept=True
+        )
+        self.assertEqual(accepted["status"], REQUEST_ACCEPTED)
+        created = [
+            item for item in self.store.load()["reservations"] if item["uid"] == self.me.uid
+        ]
+        self.assertEqual(created[0]["job"]["spec_id"], self.spec_id)
+        self.assertTrue(self.spec_exists())
+
+    def test_spec_is_deleted_when_the_requester_cancels(self):
+        submit_request_cancellation(self.config, self.store, self.me, self.request["id"])
+        self.assertFalse(self.spec_exists())
+
+    def test_spec_is_swept_once_the_request_closes_unapplied(self):
+        declined = share_requests.respond_to_request(
+            self.store, self.config, self.holder, self.request["id"], accept=False
+        )
+        self.assertEqual(declined["status"], REQUEST_DECLINED)
+        self.assertTrue(self.spec_exists())
+        cleanup_job_specs(self.config, self.store, self.me, orphan_grace_seconds=0)
+        self.assertFalse(self.spec_exists())
 
 
 if __name__ == "__main__":

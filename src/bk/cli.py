@@ -71,6 +71,7 @@ from .scheduler import (
     find_earliest_slot,
     find_policy_violations,
     list_active,
+    mode_in_slot,
     shared_memory_headroom_for_reservation,
 )
 from .share_requests import pending_request_lines, public_request, request_summary
@@ -5325,7 +5326,9 @@ def _print_timeline(
                 if not overlapping:
                     cells.append("··")
                 else:
-                    exclusive = [item for item in overlapping if item.get("mode") == MODE_EXCLUSIVE]
+                    exclusive = [
+                        item for item in overlapping if mode_in_slot(item, slot_end) == MODE_EXCLUSIVE
+                    ]
                     if exclusive:
                         cells.append(
                             "MX"
@@ -5333,7 +5336,7 @@ def _print_timeline(
                             else "XX"
                         )
                         continue
-                    shared = [item for item in overlapping if item.get("mode") == MODE_SHARED]
+                    shared = [item for item in overlapping if mode_in_slot(item, slot_end) == MODE_SHARED]
                     sharers = {int(item.get("uid", -1)) for item in shared}
                     prefix = "M" if actor.uid in sharers else "S"
                     cells.append(

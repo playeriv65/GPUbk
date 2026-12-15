@@ -29,7 +29,15 @@ from .timeparse import parse_iso, to_iso, utc_now
 BROKER_SCHEMA_VERSION = "gpubk.broker.v1"
 # Operations the broker owner may perform for another user with `bk --as USER`.
 ACT_AS_OPERATIONS = frozenset(
-    {"ping", "ledger.snapshot", "booking.add", "booking.edit", "booking.cancel"}
+    {
+        "ping",
+        "ledger.snapshot",
+        "booking.add",
+        "booking.edit",
+        "booking.cancel",
+        "request.respond",
+        "request.cancel",
+    }
 )
 BROKER_MAX_FRAME_BYTES = 1024 * 1024
 BROKER_MAX_CLIENTS = 32

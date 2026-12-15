@@ -5,7 +5,7 @@ check:
 	uv run --locked python -m compileall -q src tests benchmarks tools
 
 test:
-	uv run --locked python -m unittest discover -s tests -p 'test_*.py' < /dev/null
+	uv run --locked --extra chart python -m unittest discover -s tests -p 'test_*.py' < /dev/null
 
 build:
 	uv build
