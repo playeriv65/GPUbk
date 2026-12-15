@@ -1,0 +1,488 @@
+import contextlib
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from bk import share_requests
+from bk.config import Config
+from bk.ledger_schema import validate_ledger_document
+from bk.models import (
+    MODE_EXCLUSIVE,
+    MODE_SHARED,
+    REQUEST_ACCEPTED,
+    REQUEST_CANCELLED,
+    REQUEST_DECLINED,
+    REQUEST_EXCLUSIVE,
+    REQUEST_EXPIRED,
+    REQUEST_PENDING,
+    REQUEST_SHARE,
+    REQUEST_VOID,
+    STATUS_ACTIVE,
+    STATUS_CANCELLED,
+    Actor,
+    BookingError,
+    BookingRequest,
+    EditRequest,
+)
+from bk.scheduler import add_booking, edit_booking
+from bk.storage import LedgerStore
+from bk.timeparse import parse_iso, utc_now
+
+
+def ceil_5m(value):
+    timestamp = int(value.timestamp())
+    remainder = timestamp % 300
+    if remainder:
+        timestamp += 300 - remainder
+    return datetime.fromtimestamp(timestamp, value.tzinfo)
+
+
+def minutes(value):
+    return timedelta(minutes=value)
+
+
+class ShareRequestTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.config = Config(data_dir=Path(self.tmp.name), gpu_count=2)
+        self.store = LedgerStore(self.config.data_dir)
+        self.start = ceil_5m(utc_now() + timedelta(days=1))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    # -- helpers ---------------------------------------------------------
+
+    @staticmethod
+    def actor(uid):
+        return Actor(uid=uid, username=f"user{uid}")
+
+    @contextlib.contextmanager
+    def clock(self, now):
+        with mock.patch("bk.scheduler.utc_now", return_value=now), mock.patch(
+            "bk.share_requests.utc_now", return_value=now
+        ):
+            yield
+
+    def book(self, uid, mode, *, offset=0, duration=60, gpus=None, count=1):
+        return add_booking(
+            self.store,
+            self.config,
+            BookingRequest(
+                actor=self.actor(uid),
+                count=count,
+                duration_seconds=duration * 60,
+                start_at=self.start + minutes(offset),
+                mode=mode,
+                preferred_gpus=gpus,
+            ),
+        )
+
+    def edit(self, uid, reservation_id, **kwargs):
+        return edit_booking(
+            self.store,
+            self.config,
+            EditRequest(actor=self.actor(uid), reservation_id=reservation_id, **kwargs),
+        )
+
+    def accept(self, uid, request_id):
+        return share_requests.respond_to_request(
+            self.store, self.config, self.actor(uid), request_id, accept=True
+        )
+
+    def decline(self, uid, request_id):
+        return share_requests.respond_to_request(
+            self.store, self.config, self.actor(uid), request_id, accept=False
+        )
+
+    def cancel(self, uid, request_id):
+        return share_requests.cancel_request(
+            self.store, self.config, self.actor(uid), request_id
+        )
+
+    def record(self, reservation_id):
+        for item in self.store.load()["reservations"]:
+            if item["id"] == reservation_id:
+                return item
+        raise AssertionError(f"reservation {reservation_id} missing")
+
+    def stored_request(self, request_id):
+        for item in self.store.load()["share_requests"]:
+            if item["id"] == request_id:
+                return item
+        raise AssertionError(f"request {request_id} missing")
+
+    def active(self, uid=None):
+        return [
+            item
+            for item in self.store.load()["reservations"]
+            if item["status"] == STATUS_ACTIVE and (uid is None or item["uid"] == uid)
+        ]
+
+    def assert_ledger_valid(self):
+        validate_ledger_document(self.store.load())
+
+    def assert_free_of_others(self, mine, window_start, window_end):
+        for item in self.active():
+            if item["id"] == mine["id"] or not set(item["gpus"]) & set(mine["gpus"]):
+                continue
+            overlaps = parse_iso(item["start_at"]) < window_end and parse_iso(
+                item["end_at"]
+            ) > window_start
+            self.assertFalse(overlaps, f"{item['id']} still overlaps the exclusive window")
+
+    # -- share requests --------------------------------------------------
+
+    def test_unlimited_shared_reservations_book_directly(self):
+        config = Config(data_dir=self.config.data_dir, gpu_count=1)
+        for uid in range(1001, 1006):
+            result = add_booking(
+                self.store,
+                config,
+                BookingRequest(
+                    actor=self.actor(uid),
+                    count=1,
+                    duration_seconds=3600,
+                    start_at=self.start,
+                    mode=MODE_SHARED,
+                ),
+            )
+            self.assertTrue(result.created)
+            self.assertIsNone(result.request)
+        self.assertEqual(len(self.active()), 5)
+        self.assertEqual(self.store.load()["share_requests"], [])
+
+    def test_share_request_accepted_by_the_only_holder(self):
+        holder = self.book(1001, MODE_EXCLUSIVE, gpus=[0]).reservation
+        result = self.book(1002, MODE_SHARED, gpus=[0])
+        self.assertFalse(result.created)
+        request = result.request
+        self.assertEqual(request["status"], REQUEST_PENDING)
+        self.assertEqual(request["kind"], REQUEST_SHARE)
+        self.assertEqual(
+            [item["uid"] for item in request["required_consenters"]], [1001]
+        )
+        self.assertEqual(request["target_reservation_ids"], [holder["id"]])
+        self.assertEqual(self.active(1002), [])
+
+        accepted = self.accept(1001, request["id"])
+
+        self.assertEqual(accepted["status"], REQUEST_ACCEPTED)
+        self.assertIsNotNone(accepted["decided_at"])
+        self.assertEqual(self.record(holder["id"])["mode"], MODE_SHARED)
+        mine = self.active(1002)
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["mode"], MODE_SHARED)
+        self.assertEqual(mine[0]["gpus"], [0])
+        self.assertEqual(mine[0]["from_request"], request["id"])
+        self.assertIn(mine[0]["id"], accepted["result_reservation_ids"])
+        self.assertEqual(self.stored_request(request["id"])["status"], REQUEST_ACCEPTED)
+        self.assert_ledger_valid()
+
+    def test_share_request_waits_for_every_holder(self):
+        first = self.book(1001, MODE_EXCLUSIVE, gpus=[0]).reservation
+        second = self.book(1002, MODE_EXCLUSIVE, gpus=[1]).reservation
+        request = self.book(1003, MODE_SHARED, count=2).request
+        self.assertEqual(
+            sorted(item["uid"] for item in request["required_consenters"]), [1001, 1002]
+        )
+
+        partial = self.accept(1001, request["id"])
+        self.assertEqual(partial["status"], REQUEST_PENDING)
+        self.assertEqual(self.record(first["id"])["mode"], MODE_EXCLUSIVE)
+        self.assertEqual(self.active(1003), [])
+
+        done = self.accept(1002, request["id"])
+        self.assertEqual(done["status"], REQUEST_ACCEPTED)
+        self.assertEqual(self.record(first["id"])["mode"], MODE_SHARED)
+        self.assertEqual(self.record(second["id"])["mode"], MODE_SHARED)
+        mine = self.active(1003)
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["gpus"], [0, 1])
+        self.assert_ledger_valid()
+
+    def test_decline_voids_the_request_and_changes_nothing(self):
+        first = self.book(1001, MODE_EXCLUSIVE, gpus=[0]).reservation
+        second = self.book(1002, MODE_EXCLUSIVE, gpus=[1]).reservation
+        request = self.book(1003, MODE_SHARED, count=2).request
+        self.accept(1001, request["id"])
+
+        declined = self.decline(1002, request["id"])
+
+        self.assertEqual(declined["status"], REQUEST_DECLINED)
+        self.assertEqual(self.record(first["id"])["mode"], MODE_EXCLUSIVE)
+        self.assertEqual(self.record(second["id"])["mode"], MODE_EXCLUSIVE)
+        self.assertEqual(self.active(1003), [])
+        with self.assertRaisesRegex(BookingError, "already declined"):
+            self.accept(1001, request["id"])
+
+    def test_pending_request_expires_after_the_ttl(self):
+        holder = self.book(1001, MODE_EXCLUSIVE, gpus=[0]).reservation
+        created_at = utc_now()
+        request = self.book(1002, MODE_SHARED, gpus=[0]).request
+        ttl = timedelta(minutes=self.config.share_request_ttl_minutes)
+        self.assertLess(
+            abs(parse_iso(request["expires_at"]) - (created_at + ttl)), minutes(1)
+        )
+        late = parse_iso(request["expires_at"]) + minutes(1)
+
+        self.assertEqual(
+            share_requests.effective_status(request, late), REQUEST_EXPIRED
+        )
+        self.assertEqual(
+            share_requests.effective_status(request, late - minutes(5)), REQUEST_PENDING
+        )
+        with self.clock(late):
+            with self.assertRaisesRegex(BookingError, "already expired"):
+                self.accept(1001, request["id"])
+            # Any committed write maintains the ledger and stores the expiry.
+            self.book(1004, MODE_SHARED, offset=300, gpus=[1])
+        stored = self.stored_request(request["id"])
+        self.assertEqual(stored["status"], REQUEST_EXPIRED)
+        self.assertIsNotNone(stored["decided_at"])
+        self.assertEqual(self.record(holder["id"])["mode"], MODE_EXCLUSIVE)
+
+        ledger = {"share_requests": [dict(request)]}
+        self.assertTrue(share_requests.maintain_requests(ledger, late, 30))
+        self.assertEqual(ledger["share_requests"][0]["status"], REQUEST_EXPIRED)
+
+    def test_cancel_and_accept_permissions(self):
+        holder = self.book(1001, MODE_EXCLUSIVE, gpus=[0]).reservation
+        request = self.book(1002, MODE_SHARED, gpus=[0]).request
+
+        with self.assertRaisesRegex(BookingError, "request not found"):
+            self.cancel(1001, request["id"])
+        with self.assertRaisesRegex(BookingError, "request not found"):
+            self.accept(1003, request["id"])
+        with self.assertRaisesRegex(BookingError, "request not found"):
+            self.accept(1002, request["id"])
+
+        cancelled = self.cancel(1002, request["id"])
+        self.assertEqual(cancelled["status"], REQUEST_CANCELLED)
+        with self.assertRaisesRegex(BookingError, "already cancelled"):
+            self.accept(1001, request["id"])
+        self.assertEqual(self.record(holder["id"])["mode"], MODE_EXCLUSIVE)
+        self.assertEqual(self.active(1002), [])
+
+    def test_duplicate_pending_request_is_refused(self):
+        self.book(1001, MODE_EXCLUSIVE, gpus=[0])
+        first = self.book(1002, MODE_SHARED, gpus=[0]).request
+        with self.assertRaisesRegex(BookingError, "already pending"):
+            self.book(1002, MODE_SHARED, gpus=[0])
+        self.assertEqual(len(self.store.load()["share_requests"]), 1)
+        self.cancel(1002, first["id"])
+        self.assertEqual(self.book(1002, MODE_SHARED, gpus=[0]).request["status"], REQUEST_PENDING)
+
+    def test_request_is_void_when_a_target_changed_before_the_last_consent(self):
+        first = self.book(1001, MODE_EXCLUSIVE, gpus=[0]).reservation
+        second = self.book(1002, MODE_EXCLUSIVE, gpus=[1]).reservation
+        request = self.book(1003, MODE_SHARED, count=2).request
+        self.accept(1001, request["id"])
+        self.edit(1002, second["id"], duration_seconds=30 * 60)
+
+        voided = self.accept(1002, request["id"])
+
+        self.assertEqual(voided["status"], REQUEST_VOID)
+        self.assertIn("changed after the request was made", voided["reason"])
+        self.assertEqual(self.record(first["id"])["mode"], MODE_EXCLUSIVE)
+        self.assertEqual(self.record(second["id"])["mode"], MODE_EXCLUSIVE)
+        self.assertEqual(self.active(1003), [])
+        self.assertEqual(self.stored_request(request["id"])["status"], REQUEST_VOID)
+
+    # -- mode switches ---------------------------------------------------
+
+    def test_started_exclusive_reservation_can_switch_to_shared_and_back(self):
+        reservation = self.book(1001, MODE_EXCLUSIVE, gpus=[0]).reservation
+        with self.clock(self.start + minutes(7)):
+            shared = self.edit(1001, reservation["id"], mode=MODE_SHARED)
+            self.assertTrue(shared.created)
+            self.assertEqual(shared.reservation["mode"], MODE_SHARED)
+            self.assertEqual(self.record(reservation["id"])["mode"], MODE_SHARED)
+            self.assertEqual(len(self.record(reservation["id"])["edit_operations"]), 1)
+
+            exclusive = self.edit(1001, reservation["id"], mode=MODE_EXCLUSIVE)
+            self.assertIsNone(exclusive.request)
+            self.assertEqual(self.record(reservation["id"])["mode"], MODE_EXCLUSIVE)
+        self.assert_ledger_valid()
+
+    def test_switch_to_exclusive_ignores_sharers_outside_the_window(self):
+        mine = self.book(1001, MODE_SHARED, gpus=[0], duration=60).reservation
+        self.book(1002, MODE_SHARED, gpus=[0], offset=120)
+        result = self.edit(1001, mine["id"], mode=MODE_EXCLUSIVE)
+        self.assertIsNone(result.request)
+        self.assertEqual(self.record(mine["id"])["mode"], MODE_EXCLUSIVE)
+
+    def switch_with_other(self, other_offset, other_duration, *, mine_offset=0, mine_duration=60):
+        mine = self.book(
+            1001, MODE_SHARED, gpus=[0], offset=mine_offset, duration=mine_duration
+        ).reservation
+        other = self.book(
+            1002, MODE_SHARED, gpus=[0], offset=other_offset, duration=other_duration
+        ).reservation
+        result = self.edit(1001, mine["id"], mode=MODE_EXCLUSIVE)
+        self.assertFalse(result.created)
+        self.assertEqual(result.request["kind"], REQUEST_EXCLUSIVE)
+        self.assertEqual(result.request["status"], REQUEST_PENDING)
+        self.assertEqual(
+            [item["uid"] for item in result.request["required_consenters"]], [1002]
+        )
+        self.assertEqual(self.record(mine["id"])["mode"], MODE_SHARED)
+        return mine, other, result.request
+
+    def test_exclusive_request_releases_a_started_reservation_now(self):
+        mine = self.book(1001, MODE_SHARED, gpus=[0]).reservation
+        other = self.book(1002, MODE_SHARED, gpus=[0]).reservation
+        with self.clock(self.start + minutes(7)):
+            request = self.edit(1001, mine["id"], mode=MODE_EXCLUSIVE).request
+            window_start = parse_iso(request["start_at"])
+            self.assertEqual(window_start, self.start + minutes(10))
+            accepted = self.accept(1002, request["id"])
+        self.assertEqual(accepted["status"], REQUEST_ACCEPTED)
+        released = self.record(other["id"])
+        self.assertEqual(released["status"], STATUS_ACTIVE)
+        self.assertEqual(parse_iso(released["end_at"]), window_start)
+        self.assertTrue(released["notifications"])
+        final = self.record(mine["id"])
+        self.assertEqual(final["mode"], MODE_EXCLUSIVE)
+        self.assert_free_of_others(final, window_start, parse_iso(final["end_at"]))
+        self.assert_ledger_valid()
+
+    def test_exclusive_request_cancels_a_future_reservation_inside_the_window(self):
+        mine, other, request = self.switch_with_other(20, 20)
+        self.accept(1002, request["id"])
+        released = self.record(other["id"])
+        self.assertEqual(released["status"], STATUS_CANCELLED)
+        self.assertEqual(released["cancel_operation"]["kind"], share_requests.RELEASED_CANCEL_KIND)
+        final = self.record(mine["id"])
+        self.assertEqual(final["mode"], MODE_EXCLUSIVE)
+        self.assert_free_of_others(final, parse_iso(final["start_at"]), parse_iso(final["end_at"]))
+        self.assert_ledger_valid()
+
+    def test_exclusive_request_trims_a_reservation_sticking_out_one_side(self):
+        mine, other, request = self.switch_with_other(30, 60)
+        self.accept(1002, request["id"])
+        trimmed = self.record(other["id"])
+        self.assertEqual(trimmed["status"], STATUS_ACTIVE)
+        self.assertEqual(parse_iso(trimmed["start_at"]), self.start + minutes(60))
+        self.assertEqual(parse_iso(trimmed["end_at"]), self.start + minutes(90))
+        final = self.record(mine["id"])
+        self.assertEqual(final["mode"], MODE_EXCLUSIVE)
+        self.assert_free_of_others(final, parse_iso(final["start_at"]), parse_iso(final["end_at"]))
+        self.assert_ledger_valid()
+
+    def test_exclusive_request_splits_a_reservation_covering_both_sides(self):
+        mine, other, request = self.switch_with_other(0, 90, mine_offset=30, mine_duration=30)
+        self.accept(1002, request["id"])
+        pieces = sorted(self.active(1002), key=lambda item: item["start_at"])
+        self.assertEqual(len(pieces), 2)
+        self.assertEqual(
+            [(parse_iso(p["start_at"]), parse_iso(p["end_at"])) for p in pieces],
+            [
+                (self.start, self.start + minutes(30)),
+                (self.start + minutes(60), self.start + minutes(90)),
+            ],
+        )
+        self.assertEqual(
+            sorted(p["id"] for p in pieces if p.get("split_from") == other["id"]),
+            [p["id"] for p in pieces if p["id"] != other["id"]],
+        )
+        self.assertTrue(self.record(other["id"])["edit_operations"])
+        final = self.record(mine["id"])
+        self.assertEqual(final["mode"], MODE_EXCLUSIVE)
+        self.assert_free_of_others(final, parse_iso(final["start_at"]), parse_iso(final["end_at"]))
+        self.assert_ledger_valid()
+
+    def test_one_user_with_several_reservations_gives_one_consent(self):
+        mine = self.book(1001, MODE_SHARED, gpus=[0], duration=120).reservation
+        first = self.book(1002, MODE_SHARED, gpus=[0], offset=0, duration=30).reservation
+        second = self.book(1002, MODE_SHARED, gpus=[0], offset=60, duration=30).reservation
+        request = self.edit(1001, mine["id"], mode=MODE_EXCLUSIVE).request
+        self.assertEqual(len(request["target_reservation_ids"]), 2)
+        self.assertEqual(len(request["required_consenters"]), 1)
+
+        accepted = self.accept(1002, request["id"])
+
+        self.assertEqual(accepted["status"], REQUEST_ACCEPTED)
+        self.assertEqual(self.record(first["id"])["status"], STATUS_CANCELLED)
+        self.assertEqual(self.record(second["id"])["status"], STATUS_CANCELLED)
+
+    # -- multi-GPU splits ------------------------------------------------
+
+    def test_share_request_splits_a_multi_gpu_holder(self):
+        holder = self.book(1001, MODE_EXCLUSIVE, count=2).reservation
+        self.assertEqual(holder["gpus"], [0, 1])
+        request = self.book(1002, MODE_SHARED, gpus=[0]).request
+        self.accept(1001, request["id"])
+
+        kept = self.record(holder["id"])
+        self.assertEqual(kept["gpus"], [1])
+        self.assertEqual(kept["mode"], MODE_EXCLUSIVE)
+        self.assertTrue(kept["edit_operations"])
+        moved = [item for item in self.active(1001) if item.get("split_from") == holder["id"]]
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(moved[0]["gpus"], [0])
+        self.assertEqual(moved[0]["mode"], MODE_SHARED)
+        self.assertTrue(moved[0]["edit_operations"])
+        self.assertEqual(self.active(1002)[0]["gpus"], [0])
+        self.assert_ledger_valid()
+
+    def test_exclusive_request_splits_a_multi_gpu_requester(self):
+        mine = self.book(1001, MODE_SHARED, count=2).reservation
+        self.book(1002, MODE_SHARED, gpus=[0])
+        request = self.edit(1001, mine["id"], mode=MODE_EXCLUSIVE, preferred_gpus=[0]).request
+        self.assertEqual(request["gpus"], [0])
+        self.accept(1002, request["id"])
+
+        kept = self.record(mine["id"])
+        self.assertEqual(kept["gpus"], [1])
+        self.assertEqual(kept["mode"], MODE_SHARED)
+        exclusive = [item for item in self.active(1001) if item.get("split_from") == mine["id"]]
+        self.assertEqual(len(exclusive), 1)
+        self.assertEqual(exclusive[0]["gpus"], [0])
+        self.assertEqual(exclusive[0]["mode"], MODE_EXCLUSIVE)
+        self.assertTrue(exclusive[0]["edit_operations"])
+        self.assertEqual(self.active(1002), [])
+        self.assert_ledger_valid()
+
+    # -- audit log and schema ---------------------------------------------
+
+    def test_audit_log_records_the_request_for_both_parties(self):
+        self.book(1001, MODE_EXCLUSIVE, gpus=[0])
+        request = self.book(1002, MODE_SHARED, gpus=[0]).request
+        requester_logs = self.store.recent_logs(1002, 50)
+        holder_logs = self.store.recent_logs(1001, 50)
+        self.assertIn(
+            ("request-create", request["id"]),
+            [(item["action"], item["request_id"]) for item in requester_logs],
+        )
+        self.assertIn(
+            ("request-incoming", request["id"]),
+            [(item["action"], item["request_id"]) for item in holder_logs],
+        )
+
+        self.accept(1001, request["id"])
+
+        for uid, expected in ((1001, "request-accept"), (1002, "request-apply")):
+            actions = [
+                item["action"]
+                for item in self.store.recent_logs(uid, 50)
+                if item["request_id"] == request["id"]
+            ]
+            self.assertIn(expected, actions)
+
+    def test_ledger_with_a_request_validates_and_a_bad_status_is_rejected(self):
+        self.book(1001, MODE_EXCLUSIVE, gpus=[0])
+        self.book(1002, MODE_SHARED, gpus=[0])
+        ledger = self.store.load()
+        self.assertEqual(len(ledger["share_requests"]), 1)
+        validate_ledger_document(ledger)
+
+        ledger["share_requests"][0]["status"] = "bogus"
+        with self.assertRaisesRegex(ValueError, "status"):
+            validate_ledger_document(ledger)
+
+
+if __name__ == "__main__":
+    unittest.main()

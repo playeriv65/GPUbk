@@ -20,6 +20,8 @@ from bk.scheduler import find_applied_create as scheduler_find_applied_create
 from bk.service import (
     AGENT_SCHEMA_VERSION,
     booking_result_payload,
+    booking_status,
+    request_list_payload,
     build_agent_context,
     recommend_booking,
     scheduled_job_worker_warning,
@@ -42,7 +44,7 @@ class AgentServiceTests(unittest.TestCase):
             return_value=self.start - timedelta(days=1),
         )
         self.scheduler_now_patch.start()
-        self.config = Config(data_dir=self.data_dir, gpu_count=2, max_shared_users=2)
+        self.config = Config(data_dir=self.data_dir, gpu_count=2)
         self.store = LedgerStore(self.data_dir)
         self.actor = Actor(1002 if os.getuid() == 1001 else 1001, "alice")
         self.snapshots = [
@@ -166,7 +168,8 @@ class AgentServiceTests(unittest.TestCase):
         self.assertTrue(context["capabilities"]["daemon_policy_guard"])
         self.assertTrue(context["capabilities"]["scheduled_job_crash_recovery"])
         self.assertTrue(context["capabilities"]["scheduled_job_path_snapshot"])
-        self.assertTrue(context["capabilities"]["weighted_shared_capacity"])
+        self.assertTrue(context["capabilities"]["peer_sharing"])
+        self.assertTrue(context["capabilities"]["share_requests"])
         self.assertTrue(context["capabilities"]["private_job_spec_cleanup"])
         self.assertTrue(context["capabilities"]["bounded_private_job_logs"])
         self.assertTrue(context["capabilities"]["private_job_log_cleanup"])
@@ -176,12 +179,11 @@ class AgentServiceTests(unittest.TestCase):
             context["capabilities"]["private_job_spec_orphan_grace_seconds"],
             24 * 60 * 60,
         )
-        self.assertEqual(context["policy"]["shared_capacity_units_per_gpu"], 2)
         self.assertEqual(context["policy"]["job_log_retention_days"], 30)
         self.assertEqual(context["policy"]["job_log_max_mb"], 64)
         self.assertEqual(context["policy"]["job_log_total_max_mb"], 4096)
         self.assertEqual(context["policy"]["worker_max_parallel"], 64)
-        self.assertEqual(context["policy"]["worker_effective_max_parallel"], 4)
+        self.assertEqual(context["policy"]["worker_effective_max_parallel"], 2)
         self.assertEqual(context["policy"]["worker_termination_grace_seconds"], 5.0)
         self.assertEqual(context["policy"]["worker_recovery_grace_seconds"], 5.0)
         self.assertEqual(
@@ -250,7 +252,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=job_dir,
         )
         lease = acquire_job_worker_lease(config, actor, "agent-worker", "gpu-host")
@@ -320,7 +321,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             slot_minutes=10,
         )
         now = self.start + timedelta(minutes=47, seconds=23)
@@ -540,41 +540,41 @@ class AgentServiceTests(unittest.TestCase):
         self.assertTrue(current["available"])
         self.assertEqual(current["recommendation"]["start_at"], "2030-01-01T12:40:00Z")
 
-    def test_weighted_share_is_exposed_in_recommendation_and_public_result(self):
-        config = Config(data_dir=self.data_dir, gpu_count=2, max_shared_users=4)
-        advice = build_gpu_advice(
-            config, snapshots=self.snapshots, history={}, at=self.start
-        )
+    def test_shared_booking_over_an_exclusive_reservation_becomes_a_request(self):
+        owner = Actor(1002, "bob")
+        for gpu in (0, 1):
+            add_booking(
+                self.store,
+                self.config,
+                BookingRequest(
+                    actor=owner,
+                    count=1,
+                    duration_seconds=30 * 60,
+                    start_at=self.start,
+                    mode=MODE_EXCLUSIVE,
+                    preferred_gpus=[gpu],
+                ),
+            )
 
-        recommendation = recommend_booking(
-            config,
-            self.store,
-            self.actor,
-            count=1,
-            duration_seconds=30 * 60,
-            start_at=self.start,
-            mode=MODE_SHARED,
-            share_units=3,
-            allow_queue=False,
-            advice=advice,
-        )
         submission = submit_booking(
-            config,
+            self.config,
             self.store,
             self.actor,
             count=1,
             duration_seconds=30 * 60,
             start_at=self.start,
             mode=MODE_SHARED,
-            share_units=3,
             allow_queue=False,
-            advice=advice,
+            advice=self.advice,
         )
 
-        self.assertEqual(recommendation["request"]["share_units_per_gpu"], 3)
-        self.assertEqual(recommendation["request"]["share_capacity_units_per_gpu"], 4)
-        self.assertNotIn("share_fraction_per_gpu", recommendation["request"])
-        self.assertEqual(submission.result.reservation["share_units"], 3)
+        self.assertEqual(booking_status(submission.result, "created"), "pending_request")
+        request = submission.result.request
+        self.assertEqual(request["status"], "pending")
+        self.assertNotIn("share_units", request)
+        self.assertEqual(len(self.store.load()["reservations"]), 2)
+        listing = request_list_payload(self.store, owner)
+        self.assertEqual(len(listing["incoming"]), 1)
 
     def test_non_job_submission_does_not_probe_a_private_worker(self):
         with mock.patch("bk.service.inspect_worker_status") as inspect:
@@ -602,7 +602,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         submission = submit_booking(
@@ -640,7 +639,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         lease = acquire_job_worker_lease(config, actor, "service-worker", "gpu-host")
@@ -683,7 +681,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
 
@@ -710,7 +707,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
 
@@ -741,7 +737,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         kwargs = {
@@ -783,7 +778,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         command = [sys.executable, "-c", "print('legacy duplicate')"]
@@ -834,7 +828,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         common = {
@@ -877,7 +870,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         common = {
@@ -910,7 +902,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         kwargs = {
@@ -942,7 +933,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         command = [sys.executable, "-c", "print('legacy')"]
@@ -1001,7 +991,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         work_dir = self.data_dir / "temporary-work"
@@ -1030,7 +1019,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         barrier = threading.Barrier(2)
@@ -1069,7 +1057,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=self.data_dir / "private-jobs",
         )
         missing = self.data_dir / "missing-work"
@@ -1104,13 +1091,11 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=job_dir,
         )
         other = Config(
             data_dir=self.data_dir / "other-ledger",
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=job_dir,
         )
         lease = acquire_job_worker_lease(other, actor, "other-worker", "gpu-host")
@@ -1143,7 +1128,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=Path(self.tmp.name) / "private-jobs",
         )
         submission = submit_booking(
@@ -1174,7 +1158,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=Path(self.tmp.name) / "private-jobs",
         )
         reservation = submit_booking(
@@ -1204,7 +1187,6 @@ class AgentServiceTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             job_log_dir=Path(self.tmp.name) / "private-jobs",
         )
         submission = submit_booking(
@@ -1232,37 +1214,6 @@ class AgentServiceTests(unittest.TestCase):
         self.assertIn("not a directory", cancelled.cleanup.warnings[0])
         self.assertIn("cleanup issue", self.store.last_warning)
         self.assertEqual(len(list(outside.glob("*.json"))), 1)
-
-    def test_context_fails_closed_for_malformed_legacy_share_units(self):
-        add_booking(
-            self.store,
-            self.config,
-            BookingRequest(
-                actor=self.actor,
-                count=1,
-                duration_seconds=30 * 60,
-                start_at=self.start,
-                mode=MODE_SHARED,
-            ),
-        )
-
-        def damage_share_units(ledger):
-            ledger["reservations"][0]["share_units"] = "broken"
-            return ledger, None, [], True
-
-        self.store.transaction(damage_share_units)
-        context = build_agent_context(
-            self.config,
-            self.store,
-            self.actor,
-            at=self.start,
-            advice=self.advice,
-        )
-
-        reservation = context["reservations"][0]
-        self.assertEqual(reservation["share_units_per_gpu"], 2)
-        self.assertEqual(reservation["share_capacity_units_per_gpu"], 2)
-        self.assertNotIn("share_fraction_per_gpu", reservation)
 
     def test_exact_conflict_returns_nearest_without_writing(self):
         add_booking(
@@ -1384,18 +1335,13 @@ class AgentServiceTests(unittest.TestCase):
         mismatch = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=3,
-            allocator_command=(
-                sys.executable,
-                "-c",
-                "raise SystemExit('must not run')",
-            ),
+            shared_memory_reserve_mb=1024,
         )
         before = self.store.ledger_path.read_bytes()
 
         with mock.patch("bk.service._allocation_decision") as allocator:
             with self.assertRaisesRegex(
-                BookingError, "max_shared_reservations_per_gpu"
+                BookingError, "shared_memory_reserve_mb"
             ):
                 submit_edit(
                     mismatch,

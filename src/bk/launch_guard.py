@@ -12,7 +12,6 @@ from .gpu import (
 )
 from .gpu_access import launch_device_tokens
 from .models import MODE_EXCLUSIVE
-from .sharing import inferred_share_memory_mb, reservation_share_units
 from .timeparse import utc_now
 from .usage import (
     GPU_LIVE_BUSY,
@@ -98,14 +97,6 @@ def assess_job_launch(
             )
 
         required_memory_mb = expected_memory_mb
-        if mode != MODE_EXCLUSIVE and required_memory_mb is None:
-            required_memory_mb = _inferred_share_memory(config, reservation, device)
-            if required_memory_mb is None:
-                return LaunchGuardDecision(
-                    False,
-                    f"GPU {index} memory capacity is unavailable",
-                    f"gpu:{index}:memory-capacity",
-                )
         if required_memory_mb is not None:
             if device.memory_total_mb <= 0:
                 return LaunchGuardDecision(
@@ -138,19 +129,6 @@ def assess_job_launch(
     return LaunchGuardDecision(
         True,
         cuda_visible_devices=launch_device_tokens(config, selected_gpus, snapshots),
-    )
-
-
-def _inferred_share_memory(
-    config: Config, reservation: dict, device: GpuSnapshot
-) -> int | None:
-    if device.memory_total_mb <= 0:
-        return None
-    usable = max(0, device.memory_total_mb - config.shared_memory_reserve_mb)
-    return inferred_share_memory_mb(
-        usable,
-        config.max_shared_users,
-        reservation_share_units(reservation, config.max_shared_users),
     )
 
 

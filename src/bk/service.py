@@ -41,10 +41,11 @@ from .scheduler import (
     reservation_pressure_scores,
     shared_memory_headroom_for_reservation,
 )
-from .sharing import (
-    inferred_share_memory_mb,
-    normalize_share_units,
-    reservation_share_units,
+from .share_requests import (
+    cancel_request,
+    list_requests,
+    public_request,
+    respond_to_request,
 )
 from .storage import AUDIT_SCHEMA_VERSION, LedgerStore
 from .usage import USAGE_UNRESERVED, USAGE_WRONG_GPU, classify_process_usage
@@ -70,19 +71,9 @@ from .worker_guidance import WORKER_FOREGROUND_COMMAND, WorkerGuidance
 AGENT_SCHEMA_VERSION = "bk.agent.v1"
 
 
-def resolve_booking_mode(
-    config: Config, mode: Optional[str], share_units: Optional[int] = None
-) -> str:
-    """Return the effective booking mode.
-
-    An explicit mode wins; asking for shared slots opts into sharing; otherwise
-    the server's ``default_mode`` applies.
-    """
-    if mode is not None:
-        return mode
-    if share_units is not None:
-        return MODE_SHARED
-    return config.default_mode
+def resolve_booking_mode(config: Config, mode: Optional[str]) -> str:
+    """Return the effective booking mode: explicit, else the server default."""
+    return mode if mode is not None else config.default_mode
 
 
 
@@ -91,7 +82,6 @@ class BookingSubmission:
     result: BookingResult
     advice: GpuAdvice
     allocator: AllocatorDecision
-    share_capacity_units: int
     worker_status: Optional[dict] = None
     # GPU index -> other users running there now with no booking on it; empty if none.
     unbooked_users: Dict[int, List[str]] = field(default_factory=dict)
@@ -138,7 +128,6 @@ def submit_booking(
     excluded_gpus: Optional[Sequence[int]] = None,
     model: Optional[str] = None,
     expected_memory_mb: Optional[int] = None,
-    share_units: Optional[int] = None,
     allow_queue: bool = True,
     operation_id: Optional[str] = None,
     command_argv: Optional[List[str]] = None,
@@ -150,7 +139,7 @@ def submit_booking(
 ) -> BookingSubmission:
     require_gpus_allowed(config, actor.uid, preferred_gpus, count)
     config = config_for_uid(config, actor.uid)
-    mode = resolve_booking_mode(config, mode, share_units)
+    mode = resolve_booking_mode(config, mode)
     generated_at = utc_now()
     excluded_gpus = apply_model_filter(
         config,
@@ -164,16 +153,8 @@ def submit_booking(
         if allow_queue
         else start_at
     )
-    expected_memory_mb, prepared_advice = _resolve_auto_memory_budget(
-        config,
-        mode,
-        expected_memory_mb,
-        share_units,
-        preferred_gpus,
-        excluded_gpus,
-        advice,
-    )
-    effective_share_units = _validate_recommendation_request(
+    prepared_advice = advice
+    _validate_recommendation_request(
         config,
         count,
         duration_seconds,
@@ -181,7 +162,6 @@ def submit_booking(
         mode,
         expected_memory_mb,
         allow_queue,
-        share_units,
     )
     if command_argv is not None and working_directory is None:
         working_directory = os.getcwd()
@@ -220,7 +200,6 @@ def submit_booking(
                 list(job_identity.legacy_digests) if job_identity else None
             ),
             expected_memory_mb=expected_memory_mb,
-            share_units=effective_share_units if mode == MODE_SHARED else None,
         ),
     )
     if replay is not None:
@@ -251,7 +230,6 @@ def submit_booking(
         preferred_gpus,
         excluded_gpus,
         expected_memory_mb,
-        effective_share_units,
     )
     job_spec = (
         prepare_job_spec(
@@ -296,7 +274,6 @@ def submit_booking(
                 ),
                 expected_memory_mb=expected_memory_mb,
                 gpu_memory_capacity_mb=gpu_advice.memory_capacities_mb,
-                share_units=effective_share_units if mode == MODE_SHARED else None,
             ),
         )
     except BaseException:
@@ -317,7 +294,6 @@ def submit_booking(
         result,
         gpu_advice,
         allocator,
-        config.max_shared_users,
         _scheduled_job_worker_status(config, actor, result.reservation),
         _unbooked_users_on_selected(actor, result, gpu_advice, active_before),
     )
@@ -363,8 +339,6 @@ def submit_edit(
     count: Optional[int] = None,
     expected_memory_mb: Optional[int] = None,
     update_expected_memory: bool = False,
-    share_units: Optional[int] = None,
-    update_share_units: bool = False,
     allow_queue: bool = False,
     operation_id: Optional[str] = None,
     advice: Optional[GpuAdvice] = None,
@@ -414,18 +388,6 @@ def submit_edit(
         if update_expected_memory
         else _optional_int(reservation.get("expected_memory_mb"))
     )
-    if effective_mode == MODE_SHARED:
-        effective_share_units = (
-            share_units
-            if update_share_units
-            else (
-                reservation_share_units(reservation, config.max_shared_users)
-                if reservation.get("mode") == MODE_SHARED
-                else None
-            )
-        )
-    else:
-        effective_share_units = share_units if update_share_units else None
     effective_preferred = preferred_gpus
     if effective_preferred is None and count is None and excluded_gpus is None:
         effective_preferred = [int(gpu) for gpu in reservation.get("gpus", [])]
@@ -438,21 +400,9 @@ def submit_edit(
             else len(reservation.get("gpus", []))
         )
     )
-    original_effective_memory = effective_memory
-    effective_memory, prepared_advice = _resolve_auto_memory_budget(
-        config,
-        effective_mode,
-        effective_memory,
-        effective_share_units,
-        effective_preferred,
-        excluded_gpus,
-        advice,
-    )
-    inferred_memory = (
-        original_effective_memory is None and effective_memory is not None
-    )
-    request_updates_memory = update_expected_memory or inferred_memory
-    request_memory = effective_memory if request_updates_memory else expected_memory_mb
+    prepared_advice = advice
+    request_updates_memory = update_expected_memory
+    request_memory = expected_memory_mb
     replay_request = EditRequest(
         actor=actor,
         reservation_id=reservation_id,
@@ -466,8 +416,6 @@ def submit_edit(
         allow_queue=allow_queue,
         expected_memory_mb=request_memory,
         update_expected_memory=request_updates_memory,
-        share_units=share_units,
-        update_share_units=update_share_units,
     )
     replay = find_applied_edit(ledger, config, replay_request)
     if replay is not None:
@@ -478,7 +426,7 @@ def submit_edit(
             prepared_advice,
             generated_at,
         )
-    normalized_share_units = _validate_recommendation_request(
+    _validate_recommendation_request(
         config,
         effective_count,
         effective_duration,
@@ -486,7 +434,6 @@ def submit_edit(
         effective_mode,
         effective_memory,
         allow_queue,
-        effective_share_units,
     )
 
     gpu_advice = prepared_advice or build_gpu_advice(config)
@@ -502,7 +449,6 @@ def submit_edit(
         effective_preferred,
         excluded_gpus,
         effective_memory,
-        normalized_share_units,
     )
     result = edit_booking(
         store,
@@ -525,17 +471,75 @@ def submit_edit(
             expected_memory_mb=request_memory,
             update_expected_memory=request_updates_memory,
             gpu_memory_capacity_mb=gpu_advice.memory_capacities_mb,
-            share_units=share_units,
-            update_share_units=update_share_units,
         ),
     )
     return BookingSubmission(
         result,
         gpu_advice,
         allocator,
-        config.max_shared_users,
         _scheduled_job_worker_status(config, actor, result.reservation),
     )
+
+
+def booking_status(result: BookingResult, changed_word: str) -> str:
+    """One-word outcome of a booking or edit for JSON output."""
+    if result.request is not None:
+        return "pending_request"
+    if not result.created:
+        return "exists"
+    return "queued" if result.queued else changed_word
+
+
+def request_documents(
+    ledger: dict,
+    actor: Actor,
+    at: Optional[datetime] = None,
+    *,
+    include_closed: bool = False,
+) -> dict:
+    """Pending share/exclusive requests that wait on the actor or were made by them."""
+    return list_requests(ledger, actor.uid, now=at, include_closed=include_closed)
+
+
+def request_list_payload(
+    store: LedgerStore, actor: Actor, *, include_closed: bool = False
+) -> dict:
+    now = utc_now()
+    return {
+        "schema_version": AGENT_SCHEMA_VERSION,
+        "kind": "share_requests",
+        "generated_at": to_iso(now),
+        "node": stable_node_identity(),
+        **request_documents(store.load(), actor, now, include_closed=include_closed),
+    }
+
+
+def request_response_payload(
+    action: str, request: dict, actor: Actor, store: LedgerStore
+) -> dict:
+    """JSON document for accepting, declining or cancelling a request."""
+    view = public_request(request, actor.uid)
+    return {
+        "schema_version": AGENT_SCHEMA_VERSION,
+        "kind": "share_request_result",
+        "node": stable_node_identity(),
+        "action": action,
+        "request": view,
+        "applied": view["status"] == "accepted",
+        "warning": store.last_warning,
+    }
+
+
+def submit_request_response(
+    config: Config, store: LedgerStore, actor: Actor, request_id: str, *, accept: bool
+) -> dict:
+    return respond_to_request(store, config, actor, request_id, accept=accept)
+
+
+def submit_request_cancellation(
+    config: Config, store: LedgerStore, actor: Actor, request_id: str
+) -> dict:
+    return cancel_request(store, config, actor, request_id)
 
 
 def submit_cancellation(
@@ -632,7 +636,8 @@ def agent_capabilities(config: Config) -> dict:
         "idempotent_cancel": True,
         "operation_status": True,
         "preflight_idempotent_replay": True,
-        "weighted_shared_capacity": True,
+        "peer_sharing": True,
+        "share_requests": True,
         "configurable_booking_granularity": True,
         "idempotent_edit_history_limit": MAX_EDIT_OPERATIONS_PER_RESERVATION,
         "structured_cancel": True,
@@ -727,10 +732,7 @@ def build_agent_context(
             "default_mode": config.default_mode,
             "modes": [MODE_SHARED, MODE_EXCLUSIVE],
             "granularity_minutes": config.slot_minutes,
-            "max_shared_reservations_per_gpu": config.max_shared_users,
-            "shared_capacity_units_per_gpu": config.max_shared_users,
-            "default_share_units_per_gpu": 1,
-            "require_shared_memory": config.require_shared_memory,
+            "share_request_ttl_minutes": config.share_request_ttl_minutes,
             "shared_memory_reserve_mb": config.shared_memory_reserve_mb,
             "queue_search_hours": config.queue_search_hours,
             "booking_horizon_days": config.booking_horizon_days,
@@ -779,9 +781,8 @@ def build_agent_context(
         },
         "gpu_advice": gpu_advice.as_dict(),
         "worker": worker_status,
-        "reservations": [
-            _public_reservation(item, actor, config.max_shared_users) for item in active
-        ],
+        "reservations": [_public_reservation(item, actor) for item in active],
+        "share_requests": request_documents(ledger, actor, generated_at),
         "agent_booking": agent_booking_document(),
         "capabilities": agent_capabilities(config),
     }
@@ -800,7 +801,6 @@ def recommend_booking(
     excluded_gpus: Optional[Sequence[int]] = None,
     model: Optional[str] = None,
     expected_memory_mb: Optional[int] = None,
-    share_units: Optional[int] = None,
     allow_queue: bool = True,
     advice: Optional[GpuAdvice] = None,
     host_cpus: Optional[int] = None,
@@ -808,7 +808,7 @@ def recommend_booking(
 ) -> dict:
     require_gpus_allowed(config, actor.uid, preferred_gpus, count)
     config = config_for_uid(config, actor.uid)
-    mode = resolve_booking_mode(config, mode, share_units)
+    mode = resolve_booking_mode(config, mode)
     budget = normalize_host_budget(config, host_cpus, host_memory_mb)
     requested_exclusions = excluded_gpus
     selection = apply_model_filter(
@@ -827,17 +827,8 @@ def recommend_booking(
     )
     if effective_start < floor_to_slot(generated_at, config.slot_minutes):
         raise BookingError("booking start must not be before the current booking slice")
-    expected_memory_mb, prepared_advice = _resolve_auto_memory_budget(
-        config,
-        mode,
-        expected_memory_mb,
-        share_units,
-        preferred_gpus,
-        excluded_gpus,
-        advice,
-        at=generated_at,
-    )
-    effective_share_units = _validate_recommendation_request(
+    prepared_advice = advice
+    _validate_recommendation_request(
         config,
         count,
         duration_seconds,
@@ -845,7 +836,6 @@ def recommend_booking(
         mode,
         expected_memory_mb,
         allow_queue,
-        share_units,
     )
     ledger = store.load()
     validate_ledger_policy(ledger, config)
@@ -862,7 +852,6 @@ def recommend_booking(
         preferred_gpus,
         excluded_gpus,
         expected_memory_mb,
-        effective_share_units,
     )
     duration = timedelta(seconds=duration_seconds)
     slot = find_earliest_slot(
@@ -879,7 +868,6 @@ def recommend_booking(
         allocator.scores,
         expected_memory_mb,
         gpu_advice.memory_capacities_mb,
-        effective_share_units,
         excluded_gpus,
         host_budget=budget,
     )
@@ -899,7 +887,6 @@ def recommend_booking(
             allocator.scores,
             expected_memory_mb,
             gpu_advice.memory_capacities_mb,
-            effective_share_units,
             excluded_gpus,
             host_budget=budget,
         )
@@ -923,12 +910,6 @@ def recommend_booking(
             ),
             "model": selection.model,
             "expected_memory_mb_per_gpu": expected_memory_mb,
-            "share_units_per_gpu": effective_share_units
-            if mode == MODE_SHARED
-            else None,
-            "share_capacity_units_per_gpu": (
-                config.max_shared_users if mode == MODE_SHARED else None
-            ),
             "allow_queue": allow_queue,
         },
         "available": slot is not None,
@@ -965,13 +946,10 @@ def recommend_booking(
     }
     if expected_memory_mb is not None:
         fake_reservation["expected_memory_mb"] = expected_memory_mb
-    if mode == MODE_SHARED:
-        fake_reservation["share_units"] = effective_share_units
     projected = shared_memory_headroom_for_reservation(
         [*list_active(ledger, scheduled_start), fake_reservation],
         fake_reservation,
         gpu_advice.memory_capacities_mb,
-        config.max_shared_users,
         config.shared_memory_reserve_mb,
     )
     gpu_details, confidence = _recommendation_gpu_details(
@@ -996,10 +974,6 @@ def recommend_booking(
         response["warnings"].append(
             "one or more selected GPUs are currently busy; live task end times are unknown"
         )
-    if mode == MODE_SHARED and expected_memory_mb is None:
-        response["warnings"].append(
-            "expected memory was omitted; share-weighted memory assumptions were used where possible"
-        )
     if any(item["history_sample_count"] == 0 for item in gpu_details):
         response["warnings"].append(
             "recent load history is incomplete; keep bk monitor running for better forecasts"
@@ -1019,7 +993,6 @@ def _allocation_decision(
     preferred_gpus: Optional[Sequence[int]],
     excluded_gpus: Optional[Sequence[int]],
     expected_memory_mb: Optional[int],
-    share_units: int,
 ) -> AllocatorDecision:
     if preferred_gpus is not None:
         return AllocatorDecision(list(advice.order), dict(advice.scores), "fixed-gpu")
@@ -1033,7 +1006,6 @@ def _allocation_decision(
         start_at=start_at,
         mode=mode,
         expected_memory_mb=expected_memory_mb,
-        share_units=share_units,
         excluded_gpus=excluded_gpus,
     )
 
@@ -1064,7 +1036,6 @@ def _replayed_submission(
         result,
         replay_advice,
         allocator,
-        config.max_shared_users,
         _scheduled_job_worker_status(config, actor, result.reservation),
     )
 
@@ -1081,7 +1052,7 @@ def _recommendation_gpu_details(
 ) -> tuple[List[dict], str]:
     snapshots = {item.index: item for item in advice.snapshots}
     pressure_scores = reservation_pressure_scores(
-        ledger, gpus, start, end, config.max_shared_users
+        ledger, gpus, start, end
     )
     details = []
     for gpu in gpus:
@@ -1111,12 +1082,8 @@ def _recommendation_gpu_details(
     return details, _recommendation_confidence(details, snapshots)
 
 
-def public_reservation(
-    reservation: dict,
-    actor: Actor,
-    share_capacity_units: Optional[int] = None,
-) -> dict:
-    return _public_reservation(reservation, actor, share_capacity_units)
+def public_reservation(reservation: dict, actor: Actor) -> dict:
+    return _public_reservation(reservation, actor)
 
 
 def _scheduled_job_worker_status(
@@ -1164,8 +1131,13 @@ def booking_result_payload(
         "kind": "booking_result",
         "node": stable_node_identity(),
         "status": status,
-        "reservation": public_reservation(
-            reservation, actor, submission.share_capacity_units
+        "reservation": public_reservation(reservation, actor)
+        if reservation
+        else None,
+        "request": (
+            public_request(submission.result.request, actor.uid)
+            if submission.result.request is not None
+            else None
         ),
         "allocation": {"selected": selected},
         "allocator": {
@@ -1222,17 +1194,8 @@ def scheduled_job_worker_warning(status: Optional[dict]) -> Optional[str]:
     )
 
 
-def _public_reservation(
-    reservation: dict,
-    actor: Actor,
-    share_capacity_units: Optional[int] = None,
-) -> dict:
+def _public_reservation(reservation: dict, actor: Actor) -> dict:
     job = reservation.get("job")
-    share_units = (
-        reservation_share_units(reservation, max(1, share_capacity_units or 1))
-        if reservation.get("mode") == MODE_SHARED
-        else None
-    )
     mine = int(reservation.get("uid", -1)) == actor.uid
     cancellation = reservation.get("cancel_operation")
     return {
@@ -1252,10 +1215,6 @@ def _public_reservation(
         "end_at": reservation.get("end_at"),
         "status": reservation.get("status"),
         "expected_memory_mb_per_gpu": reservation.get("expected_memory_mb"),
-        "share_units_per_gpu": share_units,
-        "share_capacity_units_per_gpu": (
-            share_capacity_units if reservation.get("mode") == MODE_SHARED else None
-        ),
         "edit_count": len(reservation.get("edit_operations", [])) if mine else None,
         "cancellation": (
             {
@@ -1283,57 +1242,6 @@ def _public_reservation(
     }
 
 
-def _resolve_auto_memory_budget(
-    config: Config,
-    mode: str,
-    expected_memory_mb: Optional[int],
-    share_units: Optional[int],
-    preferred_gpus: Optional[Sequence[int]],
-    excluded_gpus: Optional[Sequence[int]],
-    advice: Optional[GpuAdvice],
-    *,
-    at: Optional[datetime] = None,
-) -> tuple[Optional[int], Optional[GpuAdvice]]:
-    if (
-        mode != MODE_SHARED
-        or expected_memory_mb is not None
-        or not config.require_shared_memory
-    ):
-        return expected_memory_mb, advice
-    try:
-        units = normalize_share_units(share_units, config.max_shared_users)
-    except (TypeError, ValueError) as exc:
-        raise BookingError(str(exc)) from exc
-    gpu_advice = advice or build_gpu_advice(config, at=at)
-    excluded = {int(gpu) for gpu in excluded_gpus or ()}
-    candidates = (
-        [int(gpu) for gpu in preferred_gpus]
-        if preferred_gpus is not None
-        else [gpu for gpu in config.enabled_gpus if gpu not in excluded]
-    )
-    capacities = gpu_advice.memory_capacities_mb
-    missing = [gpu for gpu in candidates if capacities.get(gpu, 0) <= 0]
-    if not candidates or missing:
-        detail = f" for GPU(s) {','.join(map(str, missing))}" if missing else ""
-        raise BookingError(
-            "automatic expected VRAM requires GPU memory telemetry"
-            f"{detail}; enter a per-GPU value such as 12g"
-        )
-    usable = min(
-        max(0, capacities[gpu] - config.shared_memory_reserve_mb)
-        for gpu in candidates
-    )
-    if usable <= 0:
-        raise BookingError(
-            "automatic expected VRAM has no usable memory after the administrator reserve; "
-            "enter a per-GPU value explicitly"
-        )
-    return (
-        inferred_share_memory_mb(usable, config.max_shared_users, units),
-        gpu_advice,
-    )
-
-
 def _validate_recommendation_request(
     config: Config,
     count: int,
@@ -1342,8 +1250,7 @@ def _validate_recommendation_request(
     mode: str,
     expected_memory_mb: Optional[int],
     allow_queue: bool,
-    share_units: Optional[int],
-) -> int:
+) -> None:
     if mode not in {MODE_SHARED, MODE_EXCLUSIVE}:
         raise BookingError(f"unsupported booking mode: {mode}")
     if count < 1 or count > config.gpu_count:
@@ -1354,28 +1261,10 @@ def _validate_recommendation_request(
         )
     if expected_memory_mb is not None and expected_memory_mb <= 0:
         raise BookingError("expected GPU memory must be positive")
-    if (
-        mode == MODE_SHARED
-        and config.require_shared_memory
-        and expected_memory_mb is None
-    ):
-        raise BookingError("shared reservations require an explicit or automatic VRAM budget")
-    if mode == MODE_EXCLUSIVE:
-        if share_units is not None:
-            raise BookingError("shared slots apply only to shared reservations")
-        normalized_share_units = config.max_shared_users
-    else:
-        try:
-            normalized_share_units = normalize_share_units(
-                share_units, config.max_shared_users
-            )
-        except (TypeError, ValueError) as exc:
-            raise BookingError(str(exc)) from exc
     if not allow_queue and not is_slot_aligned(start_at, config.slot_minutes):
         raise BookingError(
             f"exact start time must align to a {slot_phrase(config.slot_minutes)} boundary"
         )
-    return normalized_share_units
 
 
 def _slot_dict(

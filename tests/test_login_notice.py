@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from bk.login_hook import (
     LOGIN_HOOK_MARKER,
@@ -12,7 +13,10 @@ from bk.login_hook import (
     render_login_hook,
 )
 from bk.login_notice import build_login_summary, render_login_summary
-from bk.models import BookingError
+from bk.config import Config
+from bk.models import MODE_EXCLUSIVE, MODE_SHARED, Actor, BookingError, BookingRequest
+from bk.scheduler import add_booking
+from bk.storage import LedgerStore
 
 
 def iso(value: datetime) -> str:
@@ -131,6 +135,39 @@ class LoginNoticeTests(unittest.TestCase):
         self.assertIn("GPU 0,1", rendered)
         self.assertIn("NEXT next-b", rendered)
         self.assertNotIn("other-user", rendered)
+
+    def test_pending_incoming_request_is_listed_with_accept_command(self):
+        start = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Config(data_dir=Path(tmp), gpu_count=1)
+            store = LedgerStore(Path(tmp))
+            owner, guest = Actor(1001, "owner"), Actor(1002, "guest")
+            with mock.patch("bk.scheduler.utc_now", return_value=start - timedelta(days=1)):
+                for actor, mode in ((owner, MODE_EXCLUSIVE), (guest, MODE_SHARED)):
+                    result = add_booking(
+                        store,
+                        config,
+                        BookingRequest(
+                            actor=actor,
+                            count=1,
+                            duration_seconds=30 * 60,
+                            start_at=start,
+                            mode=mode,
+                            preferred_gpus=[0],
+                        ),
+                    )
+            self.assertIsNotNone(result.request)
+            ledger = store.load()
+
+        now = start - timedelta(days=1)
+        summary = build_login_summary(ledger, owner.uid, now=now, within_seconds=3600)
+        rendered = render_login_summary(summary, color=False)
+        quiet = build_login_summary(ledger, guest.uid, now=now, within_seconds=3600)
+
+        self.assertEqual(len(summary["pending_requests"]), 1)
+        self.assertIn("1 request waiting for you", rendered)
+        self.assertIn("bk accept", rendered)
+        self.assertEqual(quiet["pending_requests"], [])
 
     def test_empty_summary_renders_no_login_noise(self):
         summary = build_login_summary(

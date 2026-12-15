@@ -18,7 +18,7 @@ from bk.config import Config
 from bk.gpu import GpuProcessSnapshot, GpuSnapshot
 from bk.job_recovery import RecoverySummary
 from bk.joblogs import MIB, job_log_paths, read_job_log_tail
-from bk.models import Actor, BookingError, BookingRequest
+from bk.models import MODE_SHARED, Actor, BookingError, BookingRequest
 from bk.policy import DaemonPolicyError
 from gpu_isolation import EMPTY_ACCESS_ROOTS
 from bk.scheduler import add_booking, cancel_booking
@@ -52,7 +52,6 @@ class ScheduledJobTests(unittest.TestCase):
         self.config = Config(
             data_dir=self.data_dir,
             gpu_count=1,
-            max_shared_users=2,
             job_log_dir=self.log_dir,
             worker_poll_seconds=0.1,
             worker_claim_timeout_seconds=1,
@@ -90,6 +89,7 @@ class ScheduledJobTests(unittest.TestCase):
                     duration_seconds=10 * 60,
                     start_at=self.start,
                     preferred_gpus=[0],
+                    mode=MODE_SHARED,
                     job_spec_id=spec_id,
                     job_digest=digest,
                     job_summary=summary,
@@ -215,7 +215,7 @@ class ScheduledJobTests(unittest.TestCase):
                 preferred_gpus=[0],
             ),
         )
-        mismatch = replace(self.config, max_shared_users=3)
+        mismatch = replace(self.config, shared_memory_reserve_mb=1024)
 
         with mock.patch("bk.worker.acquire_job_worker_lease") as acquire:
             with self.assertRaisesRegex(DaemonPolicyError, "worker configuration"):
@@ -239,7 +239,7 @@ class ScheduledJobTests(unittest.TestCase):
 
         def drift_policy(*_args, **_kwargs):
             def mutate(ledger):
-                ledger["policy"]["max_shared_reservations_per_gpu"] = 9
+                ledger["policy"]["shared_memory_reserve_mb"] = 9999
                 return ledger, None, [], True
 
             self.store.transaction(mutate)
@@ -268,8 +268,7 @@ class ScheduledJobTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "original worker failure"):
                 run_worker(self.config, self.store, self.actor, once=True, quiet=True)
 
-    def test_worker_runs_legal_same_gpu_shared_jobs_concurrently_by_default(self):
-        self.config = replace(self.config, max_shared_users=4)
+    def test_worker_runs_legal_same_gpu_shared_jobs_concurrently(self):
         expected = 4
 
         def rendezvous_command(index):
@@ -296,6 +295,7 @@ class ScheduledJobTests(unittest.TestCase):
             self.actor,
             once=True,
             poll_seconds=0.1,
+            max_parallel=expected,
             quiet=True,
         )
 
@@ -314,7 +314,6 @@ class ScheduledJobTests(unittest.TestCase):
         config = replace(
             self.config,
             gpu_count=4,
-            max_shared_users=4,
             worker_max_parallel=3,
         )
         cases = ((None, 3), (7, 7))
@@ -443,7 +442,7 @@ class ScheduledJobTests(unittest.TestCase):
             if not drifted and running and pid_path.exists():
 
                 def mutate(ledger):
-                    ledger["policy"]["max_shared_reservations_per_gpu"] = 9
+                    ledger["policy"]["shared_memory_reserve_mb"] = 9999
                     return ledger, None, [], True
 
                 self.store.transaction(mutate)

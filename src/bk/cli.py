@@ -46,6 +46,7 @@ from .models import (
     STATUS_EXPIRED,
     Actor,
     BookingError,
+    BookingResult,
 )
 from .node_identity import stable_node_identity
 from .policy import DAEMON_POLICY_EXIT_CODE, DaemonPolicyError, validate_ledger_policy
@@ -70,32 +71,31 @@ from .scheduler import (
     find_earliest_slot,
     find_policy_violations,
     list_active,
-    shared_capacity_units_for_gpu,
     shared_memory_headroom_for_reservation,
 )
-from .sharing import (
-    inferred_share_memory_mb,
-    parse_share_units,
-    reservation_share_units,
-    share_text,
-)
+from .share_requests import pending_request_lines, public_request, request_summary
 from .service import (
     AGENT_SCHEMA_VERSION,
     BookingSubmission,
     agent_capabilities,
     booking_result_payload,
+    booking_status,
     build_agent_context,
     public_reservation,
     recommend_booking,
+    request_list_payload,
+    request_response_payload,
     resolve_booking_mode,
     resolve_booking_start,
     scheduled_job_worker_warning,
     submit_booking,
     submit_cancellation,
     submit_edit,
+    submit_request_cancellation,
+    submit_request_response,
 )
 from .collector_status import monitor_sample_summary
-from .storage import AUDIT_SCHEMA_VERSION, LedgerStore
+from .storage import AUDIT_SCHEMA_VERSION, LedgerStore, empty_ledger
 from .terminal import color_enabled, colorize_help, style, wrap_display_text
 from .timeparse import (
     format_local,
@@ -271,6 +271,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return _edit_command(argv[1:], config, store)
         if head in {"del", "delete", "d", "rm"}:
             return _delete_command(argv[1:], config, store)
+        if head in REQUEST_COMMAND_NAMES:
+            return _request_command(head, argv[1:], config, store)
         if head == "reset":
             return _reset_command(argv[1:], config, store)
         if head in {"log", "lg"}:
@@ -344,7 +346,7 @@ def _interactive_shell(config: Config, store: LedgerStore) -> int:
     print(f"administrator: {administrator_name}; details: bk info")
     print(f"data: {config.data_dir}")
     print(f"booking slice: {config.slot_minutes} minutes")
-    print(f"shared capacity: {config.max_shared_users} slots per GPU (default request: 1 slot)")
+    print("sharing: any number of users per GPU; booking shared over an exclusive asks its holder")
     print("Type 'help' for commands. Type 'quit' to exit.")
     if sys.stdin.isatty():
         _maybe_print_first_use_tip(
@@ -433,6 +435,9 @@ def _dispatch_shell_command(args: List[str], config: Config, store: LedgerStore)
         return True
     if head in {"edit", "e"}:
         _edit_command(args[1:], config, store)
+        return True
+    if head in REQUEST_COMMAND_NAMES:
+        _request_command(head, args[1:], config, store)
         return True
     if head == "reset":
         _reset_command(args[1:], config, store)
@@ -530,14 +535,13 @@ examples:
         if not presets:
             print("No presets yet. Save one with `bk preset save NAME 1 30m`.")
             return 0
-        print("Name                             Mode GPUs Duration Share VRAM/GPU Placement")
+        print("Name                             Mode GPUs Duration VRAM/GPU Placement")
         for item in presets:
             memory = (
                 _format_memory_mb(int(item["expected_memory_mb"]))
                 if item.get("expected_memory_mb") is not None
                 else "auto"
             )
-            share = str(item.get("share_units") or "-")
             preferred = item.get("preferred_gpus")
             excluded = item.get("excluded_gpus", [])
             placement = "auto"
@@ -547,7 +551,7 @@ examples:
                 placement = "except " + ",".join(map(str, excluded))
             print(
                 f"{item['name']:<32} {item['mode'][:4]:<4} {item['count']:>4} "
-                f"{_duration_compact(item['duration_seconds']):>8} {share:>5} "
+                f"{_duration_compact(item['duration_seconds']):>8} "
                 f"{memory:>8} {placement}"
             )
         return 0
@@ -568,7 +572,6 @@ examples:
             "-e", "--exclude-gpu", "--exclude", dest="exclude_gpu",
             help="GPU indexes excluded from automatic placement",
         )
-        parser.add_argument("-s", "--share", type=int, help="shared slots per GPU")
         args = parser.parse_args(argv[1:])
         if args.count < 1 or args.count > len(config.enabled_gpus):
             parser.error(f"count must be between 1 and {len(config.enabled_gpus)}")
@@ -587,12 +590,7 @@ examples:
             parser.error(f"GPU {','.join(map(str, invalid))} is not enabled")
         if set(preferred or []) & set(excluded):
             parser.error("a GPU cannot be both fixed and excluded")
-        mode = MODE_EXCLUSIVE if args.exclusive else resolve_booking_mode(
-            config, None, args.share
-        )
-        share = 1 if args.share is None else args.share
-        if mode == MODE_SHARED and not 1 <= share <= config.max_shared_users:
-            parser.error(f"share must be between 1 and {config.max_shared_users}")
+        mode = MODE_EXCLUSIVE if args.exclusive else resolve_booking_mode(config, None)
         saved = save_preset(
             {
                 "name": args.name,
@@ -600,7 +598,6 @@ examples:
                 "count": args.count,
                 "duration_seconds": duration,
                 "expected_memory_mb": parse_memory_mb(args.memory) if args.memory else None,
-                "share_units": share if mode == MODE_SHARED else None,
                 "preferred_gpus": preferred,
                 "excluded_gpus": excluded,
             }
@@ -654,8 +651,6 @@ examples:
         booking_args.extend(["-g", ",".join(map(str, preset["preferred_gpus"]))])
     elif preset.get("excluded_gpus"):
         booking_args.extend(["-e", ",".join(map(str, preset["excluded_gpus"]))])
-    if preset["mode"] == MODE_SHARED:
-        booking_args.extend(["-s", str(preset.get("share_units") or 1)])
     booking_args.extend(argv[1:])
     return _book_command(
         booking_args,
@@ -675,8 +670,6 @@ def _preset_suggestion_text(suggestion: dict) -> str:
         command.append(f"{int(suggestion['expected_memory_mb'])}m")
     if suggestion.get("mode") == MODE_EXCLUSIVE:
         command.append("-x")
-    elif int(suggestion.get("share_units") or 1) != 1:
-        command.extend(["-s", str(suggestion["share_units"])])
     return (
         f"You used this pattern {suggestion['observations']} times. "
         f"Save it as a preset: `{shlex.join(command)}`"
@@ -775,7 +768,6 @@ def _book_command(
     )
     _add_model_argument(parser)
     parser.add_argument("-m", "--mem", help="expected memory on each GPU, for example 12g or 4096m")
-    _add_share_arguments(parser, config)
     parser.add_argument("--op-id", help="idempotency key for agents and retry-safe scripts")
     parser.add_argument("--json", action="store_true", help="emit a stable machine-readable result")
     parser.add_argument("-v", "--verbose", action="store_true", help="show placement scores and load history")
@@ -798,7 +790,7 @@ def _book_command(
         if mode is not None and mode != requested:
             parser.error(f"--mode {args.mode} contradicts the {mode} command")
         mode = requested
-    mode = resolve_booking_mode(config, mode, args.share)
+    mode = resolve_booking_mode(config, mode)
 
     preferred = _parse_gpu_list(args.gpu) if args.gpu else None
     excluded = (
@@ -810,7 +802,6 @@ def _book_command(
         parser.error("memory may be given either positionally or with --mem, not both")
     memory_value = args.mem or args.memory
     expected_memory_mb = parse_memory_mb(memory_value) if memory_value else None
-    share_units = _share_units_from_args(args, config, mode)
     duration_seconds = parse_duration_seconds(args.duration)
     explicit_start = None
     if args.at is not None:
@@ -840,18 +831,12 @@ def _book_command(
         command_argv=command_argv,
         working_directory=os.getcwd() if command_argv is not None else None,
         expected_memory_mb=expected_memory_mb,
-        share_units=share_units,
     )
     result = submission.result
     advice = submission.advice
     allocator = submission.allocator
     reservation = result.reservation
-    if not result.created:
-        status = "exists"
-    elif result.queued:
-        status = "queued"
-    else:
-        status = "created"
+    status = booking_status(result, "created")
     if args.json:
         print(
             json.dumps(
@@ -861,13 +846,17 @@ def _book_command(
             )
         )
         return 0
+    if result.request is not None:
+        _print_pending_request(public_request(result.request, actor.uid))
+        if store.last_warning:
+            print(f"warning: {store.last_warning}", file=sys.stderr)
+        return 0
     gpus = ",".join(str(item) for item in reservation["gpus"])
     colors = color_enabled(sys.stdout)
     status_role = "warning" if status == "queued" else "success"
     print(
         f"{style(status + ':', status_role, enabled=colors)} "
         f"{style(_short_id(reservation), 'id', enabled=colors)} mode={reservation['mode']} "
-        f"{_reservation_share_label(reservation, config)}"
         f"gpu={gpus} {format_local_range(reservation['start_at'], reservation['end_at'])}"
     )
     if not args.quiet:
@@ -978,7 +967,6 @@ def _slots_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     )
     _add_model_argument(parser)
     parser.add_argument("-m", "--mem", help="expected VRAM on each GPU, e.g. 12g")
-    _add_share_arguments(parser, config)
     parser.add_argument("--limit", type=int, default=5, help="number of alternatives to show (default: 5)")
     args = parser.parse_args(argv)
 
@@ -993,7 +981,6 @@ def _slots_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     mode = MODE_EXCLUSIVE if mode_value in {"x", "exclusive"} else MODE_SHARED
     start = parse_friendly_start(args.start, slot_minutes=config.slot_minutes)
     expected_memory_mb = parse_memory_mb(args.mem) if args.mem else None
-    share_units = _share_units_from_args(args, config, mode)
     preferred = _parse_gpu_list(args.gpu) if args.gpu else None
     excluded = set(
         _parse_gpu_list(args.exclude_gpu, label="--exclude-gpu")
@@ -1068,7 +1055,6 @@ def _slots_command(argv: List[str], config: Config, store: LedgerStore) -> int:
             gpu_scores=advice.scores,
             expected_memory_mb=expected_memory_mb,
             gpu_memory_capacity_mb=advice.memory_capacities_mb,
-            share_units=share_units or 1,
         )
         if slot is None:
             continue
@@ -1085,7 +1071,6 @@ def _slots_command(argv: List[str], config: Config, store: LedgerStore) -> int:
 
     print(
         f"Earliest {mode} options | {args.count} GPU | {_duration_compact(duration_seconds)} "
-        f"{f'| share {share_text(share_units or 1, config.max_shared_users)} ' if mode == MODE_SHARED else ''}"
         f"| local time | read-only"
     )
     wide_slots = shutil.get_terminal_size(fallback=(100, 24)).columns >= 88
@@ -1126,14 +1111,9 @@ def _slots_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     first_gpu_text = ",".join(map(str, first_gpus))
     first_at = first_start.astimezone().strftime("%m-%d %H:%M")
     memory_arg = f" --mem {args.mem}" if args.mem else ""
-    share_arg = (
-        f" --share {share_units}"
-        if mode == MODE_SHARED and share_units is not None
-        else ""
-    )
     print(
         f"Book option 1: bk {mode_prefix}{args.count} {_duration_compact(duration_seconds)} "
-        f"--gpu {first_gpu_text} --at \"{first_at}\"{memory_arg}{share_arg}"
+        f"--gpu {first_gpu_text} --at \"{first_at}\"{memory_arg}"
     )
     return 0
 
@@ -1404,14 +1384,7 @@ def _gpu_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         for index, reservation in enumerate(visible_current, 1):
             end = parse_iso(reservation["end_at"])
             remaining = max(0, int((end - now).total_seconds()))
-            mode = (
-                "X"
-                if reservation.get("mode") == MODE_EXCLUSIVE
-                else (
-                    f"S{reservation_share_units(reservation, config.max_shared_users)}"
-                    f"/{config.max_shared_users}"
-                )
-            )
+            mode = "X" if reservation.get("mode") == MODE_EXCLUSIVE else "S"
             reservation_id = style(f"{_short_id(reservation):<8}", "id", enabled=colors)
             mode_role = "warning" if mode == "X" else "accent"
             mode_text = style(f"{mode:<6}", mode_role, enabled=colors)
@@ -1453,7 +1426,6 @@ def _gpu_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         start_at=now,
         mode=config.default_mode,
         allow_queue=True,
-        share_units=1 if config.default_mode == MODE_SHARED else None,
     )
     recommendation = response["recommendation"]
     _print_exclusive_blocks(exclusive_blocks, now, colors=colors)
@@ -1501,7 +1473,6 @@ def _print_gpu_set_recommendation(
         start_at=now,
         mode=config.default_mode,
         allow_queue=True,
-        share_units=1 if config.default_mode == MODE_SHARED else None,
     )
     recommendation = response["recommendation"]
     _print_exclusive_blocks(exclusive_blocks, now, colors=colors)
@@ -1658,7 +1629,6 @@ def _print_next_run_advice(
         start_at=now,
         mode=config.default_mode,
         allow_queue=True,
-        share_units=1 if config.default_mode == MODE_SHARED else None,
     )["recommendation"]
     gpu_text = ",".join(map(str, recommendation["gpus"]))
     start = format_local(str(recommendation["start_at"]))
@@ -1703,7 +1673,7 @@ def _jobs_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                     "kind": "jobs",
                     "worker": worker_status,
                     "jobs": [
-                        public_reservation(item, actor, config.max_shared_users)
+                        public_reservation(item, actor)
                         for item in reservations
                     ],
                     "private_job_cleanup": (
@@ -1837,7 +1807,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     recommend_parser.add_argument(
         "--mode",
         choices=["s", "shared", "x", "exclusive"],
-        help="booking mode; default is the server default_mode (exclusive unless changed); --share implies shared",
+        help="booking mode; default is the server default_mode (exclusive unless changed)",
     )
     recommend_parser.add_argument(
         "--start",
@@ -1860,7 +1830,6 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     recommend_parser.add_argument("--mem", help="expected memory per GPU, e.g. 12g")
     recommend_parser.add_argument("--cpus", type=int)
     recommend_parser.add_argument("--ram", help="declared host RAM, e.g. 32g")
-    _add_share_arguments(recommend_parser, config)
     recommend_parser.add_argument("--compact", action="store_true")
     edit_parser = subparsers.add_parser("edit", aliases=["e"], help="idempotently edit this UID's reservation")
     edit_parser.add_argument("reservation_id", help="reservation number or unique ID prefix")
@@ -1884,13 +1853,33 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     edit_parser.add_argument("--mem", help="new expected memory per GPU; use - to clear")
     edit_parser.add_argument("--cpus", type=int)
     edit_parser.add_argument("--ram", help="new declared host RAM, before start only")
-    _add_share_arguments(edit_parser, config)
+    edit_parser.epilog = (
+        "--mode shared switches an exclusive reservation, even a started one. "
+        "--mode exclusive switches a shared one; other users' overlapping shared "
+        "reservations must accept first. With --gpu, only those GPUs switch. "
+        "A switch is its own edit."
+    )
     edit_parser.add_argument("--queue", action="store_true", help="allow moving to the next legal slot")
     edit_parser.add_argument("--compact", action="store_true")
     cancel_parser = subparsers.add_parser("cancel", aliases=["del"], help="cancel this UID's reservation")
     cancel_parser.add_argument("reservation_id", help="reservation number or unique ID prefix")
     cancel_parser.add_argument("--op-id", help="stable retry-safe operation ID")
     cancel_parser.add_argument("--compact", action="store_true")
+    requests_parser = subparsers.add_parser(
+        "requests",
+        aliases=["reqs"],
+        help="list share/exclusive requests waiting on this UID or made by it",
+    )
+    requests_parser.add_argument("--all", action="store_true", help="include closed requests")
+    requests_parser.add_argument("--compact", action="store_true")
+    for name, text in (
+        ("accept", "accept a request that needs this UID's consent"),
+        ("decline", "decline a request that needs this UID's consent"),
+        ("request-cancel", "withdraw a pending request made by this UID"),
+    ):
+        request_action_parser = subparsers.add_parser(name, help=text)
+        request_action_parser.add_argument("request_id", help="request ID or unique prefix")
+        request_action_parser.add_argument("--compact", action="store_true")
     operation_parser = subparsers.add_parser(
         "operation",
         aliases=["op"],
@@ -1915,7 +1904,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 if args.mode in {"x", "exclusive"}
                 else MODE_SHARED
             )
-            mode = resolve_booking_mode(config, explicit_mode, args.share)
+            mode = resolve_booking_mode(config, explicit_mode)
             start_at, allow_queue = resolve_booking_start(
                 parse_start(args.start) if args.start else None,
                 args.queue,
@@ -1939,7 +1928,6 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 ),
                 model=args.model,
                 expected_memory_mb=parse_memory_mb(args.mem) if args.mem else None,
-                share_units=_share_units_from_args(args, config, mode),
                 allow_queue=allow_queue,
             )
             compact = args.compact
@@ -1957,7 +1945,6 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                     args.count,
                     args.mode,
                     args.mem,
-                    args.share,
                     args.cpus,
                     args.ram,
                 ]
@@ -1969,7 +1956,6 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 edit_mode = MODE_EXCLUSIVE
             elif args.mode in {"s", "shared"}:
                 edit_mode = MODE_SHARED
-            share_units = _share_units_from_args(args, config, edit_mode)
             expected_memory_mb = None
             if args.mem not in {None, "-"}:
                 expected_memory_mb = parse_memory_mb(args.mem)
@@ -1995,19 +1981,31 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 count=args.count,
                 expected_memory_mb=expected_memory_mb,
                 update_expected_memory=args.mem is not None,
-                share_units=share_units,
-                update_share_units=args.share is not None,
                 allow_queue=args.queue,
                 operation_id=args.op_id,
             )
             result = submission.result
-            status = "exists" if not result.created else ("queued" if result.queued else "updated")
+            status = booking_status(result, "updated")
             payload = booking_result_payload(
                 status,
                 submission,
                 actor,
                 store.last_warning,
             )
+            compact = args.compact
+            exit_code = 0
+        elif args.action in {"requests", "reqs"}:
+            payload = request_list_payload(store, actor, include_closed=args.all)
+            compact = args.compact
+            exit_code = 0
+        elif args.action in {"accept", "decline", "request-cancel"}:
+            if args.action == "request-cancel":
+                request = submit_request_cancellation(config, store, actor, args.request_id)
+            else:
+                request = submit_request_response(
+                    config, store, actor, args.request_id, accept=args.action == "accept"
+                )
+            payload = request_response_payload(args.action, request, actor, store)
             compact = args.compact
             exit_code = 0
         elif args.action in {"cancel", "del"}:
@@ -2029,9 +2027,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 "schema_version": AGENT_SCHEMA_VERSION,
                 "kind": "cancellation_result",
                 "node": stable_node_identity(),
-                "reservation": public_reservation(
-                    reservation, actor, config.max_shared_users
-                ),
+                "reservation": public_reservation(reservation, actor),
                 "private_job_cleanup": cancellation.cleanup.as_dict(),
                 "warning": store.last_warning,
             }
@@ -2051,11 +2047,7 @@ def _agent_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 "found": reservation is not None,
                 "action": action,
                 "reservation": (
-                    public_reservation(
-                        reservation,
-                        actor,
-                        config.max_shared_users,
-                    )
+                    public_reservation(reservation, actor)
                     if reservation is not None
                     else None
                 ),
@@ -2508,7 +2500,8 @@ def _config_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     print(f"environment overrides: {overrides}")
     print(
         f"scheduling: GPUs={effective['gpu_count']} slice={effective['slot_minutes']}m "
-        f"shared={effective['max_shared_users']} queue={effective['queue_search_hours']}h "
+        f"share-request-ttl={effective['share_request_ttl_minutes']}m "
+        f"queue={effective['queue_search_hours']}h "
         f"horizon={effective['booking_horizon_days']}d"
     )
     print(f"maximum booking duration: {effective['max_booking_duration_hours']}h")
@@ -2597,7 +2590,7 @@ def _effective_config(config: Config) -> dict:
         "disabled_gpus": list(config.disabled_gpus),
         "gpu_priority": {str(gpu): priority for gpu, priority in config.gpu_priority},
         "slot_minutes": config.slot_minutes,
-        "max_shared_users": config.max_shared_users,
+        "share_request_ttl_minutes": config.share_request_ttl_minutes,
         "queue_search_hours": config.queue_search_hours,
         "booking_horizon_days": config.booking_horizon_days,
         "max_booking_duration_hours": config.max_booking_duration_hours,
@@ -2616,7 +2609,6 @@ def _effective_config(config: Config) -> dict:
         "lock_timeout_seconds": config.lock_timeout_seconds,
         "backup_keep": config.backup_keep,
         "timeline_hours": config.timeline_hours,
-        "require_shared_memory": config.require_shared_memory,
         "shared_memory_reserve_mb": config.shared_memory_reserve_mb,
         "job_log_dir": str(config.job_log_dir)
         if config.job_log_dir is not None
@@ -2649,7 +2641,7 @@ def _add_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         prog="bk add",
         description="Create a reservation through recoverable guided prompts.",
         epilog=(
-            "The guide asks for mode, share, GPU count, duration, start, devices, "
+            "The guide asks for mode, GPU count, duration, start, devices, "
             "expected VRAM, and an optional command. Use `bk 2 1h` for direct booking."
         ),
     )
@@ -2689,19 +2681,13 @@ def _add_interactive(config: Config, store: LedgerStore) -> int:
     start, allow_queue = values["start"]
     preferred, excluded, model = values["placement"]
     expected_memory_mb = values["memory"]
-    share_units = values["share"]
     command_argv = values["command"]
 
     recommendation = preview["recommendation"]
     start_text = format_local(recommendation["start_at"])
     gpu_text = ",".join(map(str, recommendation["gpus"]))
-    resolved_preview_memory = preview.get("request", {}).get(
-        "expected_memory_mb_per_gpu"
-    )
-    if expected_memory_mb is None and resolved_preview_memory is not None:
-        memory_text = f"auto (~{_format_memory_mb(int(resolved_preview_memory))})"
-    elif expected_memory_mb is None:
-        memory_text = "auto (share-weighted)"
+    if expected_memory_mb is None:
+        memory_text = "not declared"
     else:
         memory_text = _format_memory_mb(expected_memory_mb)
     print("Review")
@@ -2710,8 +2696,6 @@ def _add_interactive(config: Config, store: LedgerStore) -> int:
         print(f"  excluded GPUs={','.join(map(str, excluded))}")
     if model:
         print(f"  GPU model contains {model!r}")
-    if mode_raw == MODE_SHARED:
-        print(f"  share={share_text(share_units, config.max_shared_users)} per GPU")
     queue_note = " (queued earliest)" if recommendation["queued"] else ""
     print(f"  start={start_text}{queue_note}")
     print(f"  expected VRAM/GPU={memory_text}")
@@ -2738,7 +2722,6 @@ def _add_interactive(config: Config, store: LedgerStore) -> int:
         excluded_gpus=excluded,
         model=model,
         expected_memory_mb=expected_memory_mb,
-        share_units=share_units if mode_raw == MODE_SHARED else None,
         allow_queue=allow_queue,
         command_argv=command_argv,
         working_directory=os.getcwd() if command_argv is not None else None,
@@ -2746,6 +2729,9 @@ def _add_interactive(config: Config, store: LedgerStore) -> int:
     result = submission.result
     advice = submission.advice
     reservation = result.reservation
+    if result.request is not None:
+        _print_pending_request(public_request(result.request, actor.uid))
+        return 0
     print(f"{'queued' if result.queued else 'created'}: {_short_id(reservation)} {format_local_range(reservation['start_at'], reservation['end_at'])}")
     _print_booking_advice(
         config, store, reservation, advice, expected_memory_mb, unbooked_users=submission.unbooked_users
@@ -2775,9 +2761,6 @@ def _guided_booking_fields(
         default_duration = (
             (30 * 60 + config.slot_seconds - 1) // config.slot_seconds
         ) * config.slot_seconds
-    default_share = int((defaults or {}).get("share_units") or 1)
-    if not 1 <= default_share <= config.max_shared_users:
-        default_share = 1
     default_memory = (defaults or {}).get("expected_memory_mb")
     memory_default_text = (
         _format_memory_mb(int(default_memory)) if default_memory is not None else "auto"
@@ -2827,21 +2810,9 @@ def _guided_booking_fields(
             ),
         ),
         (
-            "share",
-            lambda values: _guided_share_prompt(
-                config, store, values, default_share
-            ),
-            lambda raw, values: _guided_share(
-                raw,
-                values["mode"],
-                config.max_shared_users,
-                default_share,
-            ),
-        ),
-        (
             "memory",
             lambda _values: (
-                "expected VRAM per GPU [auto or 12g] "
+                "expected VRAM per GPU [optional, e.g. 12g] "
                 f"({memory_default_text}): "
             ),
             lambda raw, _values: _guided_memory(raw, default_memory),
@@ -2863,7 +2834,6 @@ def _guided_edit_fields(
     current_gpus = ",".join(map(str, reservation.get("gpus", [])))
     current_memory = reservation.get("expected_memory_mb")
     memory_text = _format_memory_mb(int(current_memory)) if current_memory is not None else "automatic"
-    current_share = reservation_share_units(reservation, config.max_shared_users)
     fields = [
         (
             "mode",
@@ -2912,21 +2882,6 @@ def _guided_edit_fields(
                 values["placement"][0]
                 if values.get("placement") is not None
                 else None,
-            ),
-        ),
-        (
-            "share",
-            lambda values: _guided_edit_share_prompt(
-                config,
-                store,
-                reservation,
-                values,
-                current_share,
-            ),
-            lambda raw, values: _guided_edit_share(
-                raw,
-                values.get("mode") or reservation["mode"],
-                config.max_shared_users,
             ),
         ),
         (
@@ -2984,151 +2939,6 @@ def _guided_mode(raw: str, default: str = MODE_SHARED) -> str:
     if value in {"x", MODE_EXCLUSIVE}:
         return MODE_EXCLUSIVE
     raise ValueError("use s/shared or x/exclusive")
-
-
-def _guided_share(
-    raw: str,
-    mode: str,
-    capacity_units: int,
-    default: int = 1,
-) -> Optional[int]:
-    if mode == MODE_EXCLUSIVE:
-        if raw:
-            raise ValueError("share applies only to shared reservations")
-        return None
-    if not raw:
-        return default
-    return parse_share_units(raw, capacity_units)
-
-
-def _guided_share_prompt(
-    config: Config,
-    store: LedgerStore,
-    values: dict,
-    default: int = 1,
-) -> str:
-    if values["mode"] == MODE_EXCLUSIVE:
-        return "shared slots [not used by exclusive] (Enter): "
-    start, _allow_queue = values["start"]
-    preferred, excluded_values, _model = values["placement"]
-    excluded = set(excluded_values)
-    gpus = (
-        preferred
-        if preferred is not None
-        else [gpu for gpu in config.enabled_gpus if gpu not in excluded]
-    )
-    usage = _shared_slot_usage(
-        store,
-        config,
-        start,
-        start + timedelta(seconds=values["duration"]),
-        gpus,
-    )
-    return (
-        f"shared slots/GPU [max {config.max_shared_users}; "
-        f"{_shared_slot_usage_text(usage)}; request 1-{config.max_shared_users}] "
-        f"({default}): "
-    )
-
-
-def _guided_edit_share_prompt(
-    config: Config,
-    store: LedgerStore,
-    reservation: dict,
-    values: dict,
-    current_share: int,
-) -> str:
-    if (values.get("mode") or reservation["mode"]) == MODE_EXCLUSIVE:
-        return "shared slots [not used by exclusive] (keep): "
-    start = values.get("start") or parse_iso(reservation["start_at"])
-    if values.get("duration") is None:
-        duration = parse_iso(reservation["end_at"]) - parse_iso(reservation["start_at"])
-    else:
-        duration = timedelta(seconds=values["duration"])
-    placement = values.get("placement")
-    if placement is not None:
-        preferred, excluded_values, _model = placement
-        excluded = set(excluded_values)
-        gpus = (
-            preferred
-            if preferred is not None
-            else [gpu for gpu in config.enabled_gpus if gpu not in excluded]
-        )
-    elif values.get("count") is not None:
-        gpus = list(config.enabled_gpus)
-    else:
-        gpus = reservation.get("gpus", [])
-    usage = _shared_slot_usage(
-        store,
-        config,
-        start,
-        start + duration,
-        gpus,
-        exclude_id=str(reservation["id"]),
-    )
-    return (
-        f"shared slots/GPU [max {config.max_shared_users}; "
-        f"{_shared_slot_usage_text(usage)}; current request {current_share}; "
-        f"new 1-{config.max_shared_users}] (keep): "
-    )
-
-
-def _shared_slot_usage(
-    store: LedgerStore,
-    config: Config,
-    start: datetime,
-    end: datetime,
-    gpus,
-    *,
-    exclude_id: Optional[str] = None,
-) -> dict[int, int]:
-    active = [
-        item
-        for item in list_active(store.load())
-        if str(item.get("id")) != exclude_id
-    ]
-    usage = {}
-    for raw_gpu in gpus:
-        gpu = int(raw_gpu)
-        overlapping = [
-            item
-            for item in active
-            if gpu in item.get("gpus", [])
-            and parse_iso(item["start_at"]) < end
-            and start < parse_iso(item["end_at"])
-        ]
-        if any(item.get("mode") == MODE_EXCLUSIVE for item in overlapping):
-            usage[gpu] = config.max_shared_users
-        else:
-            usage[gpu] = shared_capacity_units_for_gpu(
-                overlapping,
-                gpu,
-                start,
-                end,
-                config.max_shared_users,
-            )
-    return usage
-
-
-def _shared_slot_usage_text(usage: dict[int, int]) -> str:
-    if not usage:
-        return "used 0"
-    if len(usage) <= 4:
-        return "used " + ",".join(f"G{gpu}={used}" for gpu, used in sorted(usage.items()))
-    values = list(usage.values())
-    return f"used {min(values)}-{max(values)} across {len(values)} candidate GPUs"
-
-
-def _guided_edit_share(
-    raw: str, mode: str, capacity_units: int
-) -> tuple[Optional[int], bool]:
-    if not raw:
-        return None, False
-    if mode == MODE_EXCLUSIVE:
-        raise ValueError("share applies only to shared reservations")
-    if raw.lower() in {"default", "auto", "-"}:
-        return 1, True
-    return parse_share_units(raw, capacity_units), True
 
 
 def _guided_gpu_count(raw: str, gpu_count: int, default: int = 1) -> int:
@@ -3315,9 +3125,6 @@ def _guided_booking_preview(
         excluded_gpus=excluded,
         model=model,
         expected_memory_mb=values["memory"],
-        share_units=(
-            values["share"] if values["mode"] == MODE_SHARED else None
-        ),
         allow_queue=allow_queue,
     )
     if preview.get("recommendation") is None:
@@ -3404,9 +3211,106 @@ def _delete_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     return 0
 
 
+REQUEST_COMMAND_NAMES = {
+    "requests",
+    "request",
+    "req",
+    "rq",
+    "accept",
+    "acc",
+    "decline",
+    "deny",
+}
+
+
+def _print_pending_request(view: dict) -> None:
+    waiting = ", ".join(item["username"] for item in view["waiting_on"]) or "-"
+    kind = "share" if view["kind"] == "share" else "exclusive"
+    print(
+        f"pending: request {view['short_id']} {kind} GPU "
+        f"{','.join(map(str, view['gpus']))} "
+        f"{format_local_range(view['start_at'], view['end_at'])}; "
+        f"waiting for: {waiting}; expires {format_local(view['expires_at'])}"
+    )
+    print(f"  withdraw with `bk request cancel {view['short_id']}`")
+
+
+def _request_command(
+    head: str, argv: List[str], config: Config, store: LedgerStore
+) -> int:
+    """`bk requests [--all]`, `bk accept ID`, `bk decline ID`, `bk request cancel ID`."""
+    if head in {"accept", "acc", "decline", "deny"}:
+        action = "accept" if head in {"accept", "acc"} else "decline"
+        rest = argv
+    else:
+        action = "list"
+        rest = argv
+        if rest and rest[0] in {"list", "ls", "accept", "acc", "decline", "deny", "cancel"}:
+            word = rest[0]
+            rest = rest[1:]
+            action = {
+                "list": "list",
+                "ls": "list",
+                "accept": "accept",
+                "acc": "accept",
+                "decline": "decline",
+                "deny": "decline",
+                "cancel": "cancel",
+            }[word]
+    parser = argparse.ArgumentParser(
+        prog=f"bk {head}",
+        description=(
+            "List share/exclusive requests (list), or answer one: accept, "
+            "decline (consenters), cancel (requester)."
+        ),
+    )
+    if action != "list":
+        parser.add_argument("request_id", help="request ID or unique prefix")
+    else:
+        parser.add_argument("--all", action="store_true", help="include closed requests")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(rest)
+    actor = _current_actor()
+    if action == "list":
+        payload = request_list_payload(store, actor, include_closed=args.all)
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+            return 0
+        if not payload["incoming"] and not payload["outgoing"]:
+            print("No pending requests.")
+            return 0
+        if payload["incoming"]:
+            print("Waiting for your answer")
+            for view in payload["incoming"]:
+                print(f"  {request_summary(view)}")
+        if payload["outgoing"]:
+            print("Your requests")
+            for view in payload["outgoing"]:
+                print(f"  {request_summary(view)}")
+        return 0
+    if action == "cancel":
+        request = submit_request_cancellation(config, store, actor, args.request_id)
+    else:
+        request = submit_request_response(
+            config, store, actor, args.request_id, accept=action == "accept"
+        )
+    payload = request_response_payload(action, request, actor, store)
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        return 0
+    view = payload["request"]
+    print(f"{view['status']}: {request_summary(view)}")
+    if payload.get("applied"):
+        print("applied: the reservation change is in effect")
+    if payload.get("warning"):
+        print(f"warning: {payload['warning']}", file=sys.stderr)
+    return 0
+
+
 def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     parser = argparse.ArgumentParser(prog="bk edit")
     parser.add_argument("reservation_id", nargs="?")
+    parser.add_argument("--json", action="store_true")
     parser.add_argument("-d", "--duration")
     start_group = parser.add_mutually_exclusive_group()
     start_group.add_argument(
@@ -3433,9 +3337,25 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     )
     _add_model_argument(parser)
     parser.add_argument("-c", "--count", type=int)
-    parser.add_argument("--mode", choices=["s", MODE_SHARED, "x", MODE_EXCLUSIVE])
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--mode", choices=["s", MODE_SHARED, "x", MODE_EXCLUSIVE])
+    mode_group.add_argument(
+        "-s",
+        "--shared",
+        dest="mode",
+        action="store_const",
+        const=MODE_SHARED,
+        help="switch to shared, even while running; with -g only those GPUs switch",
+    )
+    mode_group.add_argument(
+        "-x",
+        "--exclusive",
+        dest="mode",
+        action="store_const",
+        const=MODE_EXCLUSIVE,
+        help="switch to exclusive; other users' overlapping shared reservations must accept",
+    )
     parser.add_argument("-m", "--mem", help="expected memory per GPU; use - to clear")
-    _add_share_arguments(parser, config)
     parser.add_argument("-q", "--queue", action="store_true", help="allow moving to the next available slot")
     args = parser.parse_args(argv)
 
@@ -3453,10 +3373,11 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
             args.count is not None,
             args.mode,
             args.mem,
-            args.share,
             args.queue,
         ]
     ):
+        if args.json:
+            raise BookingError("--json needs at least one changed field")
         return _edit_interactive(config, store, reservation_id, actor)
 
     preferred = _parse_gpu_list(args.gpu) if args.gpu else None
@@ -3467,7 +3388,6 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     )
     expected_memory_mb = None if args.mem == "-" else (parse_memory_mb(args.mem) if args.mem else None)
     edit_mode = MODE_EXCLUSIVE if args.mode == "x" else (MODE_SHARED if args.mode == "s" else args.mode)
-    share_units = _share_units_from_args(args, config, edit_mode)
     start_at = (
         parse_friendly_start(args.at, slot_minutes=config.slot_minutes)
         if args.at
@@ -3488,11 +3408,20 @@ def _edit_command(argv: List[str], config: Config, store: LedgerStore) -> int:
         allow_queue=args.queue,
         expected_memory_mb=expected_memory_mb,
         update_expected_memory=args.mem is not None,
-        share_units=share_units,
-        update_share_units=args.share is not None,
     )
     result = submission.result
-    _print_edit_result(config, result.reservation, result)
+    if args.json:
+        print(
+            json.dumps(
+                booking_result_payload(
+                    booking_status(result, "updated"), submission, actor, store.last_warning
+                ),
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+        return 0
+    _print_edit_result(actor, result)
     _print_scheduled_job_worker(submission)
     if store.last_warning:
         print(f"warning: {store.last_warning}", file=sys.stderr)
@@ -3529,7 +3458,6 @@ def _edit_interactive(config: Config, store: LedgerStore, reservation_id: str, a
         preferred, excluded, model = placement
     count = values["count"]
     expected_memory_mb, update_expected_memory = values["memory"]
-    share_units, update_share_units = values["share"]
     allow_queue = values["queue"]
     changes = []
     if mode is not None:
@@ -3551,8 +3479,6 @@ def _edit_interactive(config: Config, store: LedgerStore, reservation_id: str, a
     if update_expected_memory:
         memory_text = "automatic estimate" if expected_memory_mb is None else _format_memory_mb(expected_memory_mb)
         changes.append(f"expected VRAM/GPU={memory_text}")
-    if update_share_units:
-        changes.append(f"share={share_text(share_units, config.max_shared_users)} per GPU")
     if allow_queue:
         changes.append("queue on conflict=yes")
     if not changes:
@@ -3586,11 +3512,9 @@ def _edit_interactive(config: Config, store: LedgerStore, reservation_id: str, a
         allow_queue=allow_queue,
         expected_memory_mb=expected_memory_mb,
         update_expected_memory=update_expected_memory,
-        share_units=share_units,
-        update_share_units=update_share_units,
     )
     result = submission.result
-    _print_edit_result(config, result.reservation, result)
+    _print_edit_result(actor, result)
     _print_scheduled_job_worker(submission)
     if store.last_warning:
         print(f"warning: {store.last_warning}", file=sys.stderr)
@@ -3608,7 +3532,8 @@ def _edit_started_interactive(
     current_duration = int((current_end - start).total_seconds())
     print(
         f"Reservation {_short_id(reservation)} is already running. "
-        "Elapsed time and resources are locked; only its future end may change."
+        "Elapsed time and resources are locked; only its future end may change "
+        "(switch mode with `bk edit ID --shared` or `--exclusive`)."
     )
     print(
         f"Current: GPU={','.join(map(str, reservation.get('gpus', [])))} "
@@ -3649,7 +3574,7 @@ def _edit_started_interactive(
         str(reservation["id"]),
         duration_seconds=duration,
     )
-    _print_edit_result(config, submission.result.reservation, submission.result)
+    _print_edit_result(actor, submission.result)
     if store.last_warning:
         print(f"warning: {store.last_warning}", file=sys.stderr)
     return 0
@@ -3677,11 +3602,14 @@ def _guided_started_end(
     return candidate.astimezone(timezone.utc).replace(microsecond=0)
 
 
-def _print_edit_result(config: Config, reservation: dict, result) -> None:
+def _print_edit_result(actor: Actor, result: BookingResult) -> None:
+    if result.request is not None:
+        _print_pending_request(public_request(result.request, actor.uid))
+        return
+    reservation = result.reservation
     status = "queued" if result.queued else "updated"
     print(
         f"{status}: {_short_id(reservation)} mode={reservation['mode']} "
-        f"{_reservation_share_label(reservation, config)}"
         f"gpu={','.join(map(str, reservation.get('gpus', [])))} "
         f"{format_local_range(reservation['start_at'], reservation['end_at'])}"
     )
@@ -3733,7 +3661,6 @@ def _log_command(argv: List[str], store: LedgerStore) -> int:
             f"{_safe_log_text(item.get('result'), 32)} "
             f"{_safe_log_text(item.get('reservation_id'), 8)} "
             f"mode={_safe_log_text(item.get('mode'), 16)} "
-            f"share={_safe_log_text(item.get('share_units'), 16)} "
             f"gpu={gpu_text or '-'}{time_range}"
         )
     if store.last_warning:
@@ -3806,7 +3733,7 @@ def _list_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                     "schema_version": AGENT_SCHEMA_VERSION,
                     "kind": "reservations",
                     "reservations": [
-                        public_reservation(item, actor, config.max_shared_users)
+                        public_reservation(item, actor)
                         for item in visible
                     ],
                     "total": total,
@@ -3836,11 +3763,11 @@ def _list_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     duration_width = max(3, min(20, max(map(len, duration_values.values()), default=3)))
     if wide:
         header = (
-            f"{'#':>3} {'ID':<8} {'Mode':<9} {'GPU':<10} {'Slots':>5} "
+            f"{'#':>3} {'ID':<8} {'Mode':<9} {'GPU':<10} "
             f"{'VRAM/GPU':>10} {'Job':<10} {'Start':<16} {'End':<16} {'Dur':>{duration_width}}"
         )
     else:
-        header = f"{'#':>3} {'ID':<8} {'Mode':<9} {'GPU':<8} {'Req':>5} {'Start':<11} {'End':<11} {'Dur':>{duration_width}}"
+        header = f"{'#':>3} {'ID':<8} {'Mode':<9} {'GPU':<8} {'Start':<11} {'End':<11} {'Dur':>{duration_width}}"
     print(style(header, "muted", enabled=colors))
     for reservation in visible:
         gpus = ",".join(str(item) for item in reservation.get("gpus", []))
@@ -3864,14 +3791,13 @@ def _list_command(argv: List[str], config: Config, store: LedgerStore) -> int:
             job = str(reservation.get("job", {}).get("status", "-"))
             line = (
                 f"{index:>3} {reservation_id} {mode} {_clip_text(gpus, 10):<10} "
-                f"{_reservation_slots_column(reservation, config):>5} {memory:>10} "
+                f"{memory:>10} "
                 f"{_clip_text(job, 10):<10} {start:%m-%d %H:%M %z} "
                 f"{end:%m-%d %H:%M %z} {duration_values[str(reservation.get('id'))]:>{duration_width}}"
             )
         else:
             line = (
                 f"{index:>3} {reservation_id} {mode} {_clip_text(gpus, 8):<8} "
-                f"{_reservation_slots_column(reservation, config):>5} "
                 f"{start:%m-%d %H:%M} {end:%m-%d %H:%M} "
                 f"{duration_values[str(reservation.get('id'))]:>{duration_width}}"
             )
@@ -3986,9 +3912,7 @@ def _reservation_history_command(
     history = {
         "schema_version": "gpubk.reservation-history.v1",
         "kind": "reservation-history",
-        "reservation": public_reservation(
-            reservation, actor, config.max_shared_users
-        ),
+        "reservation": public_reservation(reservation, actor),
         "edits": reservation.get("edit_operations", []),
         "cancellation": reservation.get("cancel_operation"),
         "notifications": reservation.get("notifications", []),
@@ -4043,7 +3967,7 @@ def _edit_state_summary(state: dict) -> str:
     return (
         f"{state.get('mode')} GPU={gpus} "
         f"{format_local_range(state['start_at'], state['end_at'])} "
-        f"share={state.get('share_units') or '-'} mem={memory_text}"
+        f"mem={memory_text}"
     )
 
 
@@ -4238,7 +4162,7 @@ def _doctor_command(argv: List[str], config: Config, store: LedgerStore) -> int:
     )
     worker_status = inspect_worker_status(config, _current_actor())
 
-    ledger = {"version": 1, "reservations": []}
+    ledger = empty_ledger()
     managed_ledger_paths = {
         str(store.data_dir),
         str(store.backup_dir),
@@ -4350,7 +4274,7 @@ def _doctor_command(argv: List[str], config: Config, store: LedgerStore) -> int:
                 }
             )
         try:
-            issues.extend(find_policy_violations(ledger, config.max_shared_users))
+            issues.extend(find_policy_violations(ledger))
         except Exception as exc:
             issues.append(
                 {
@@ -4452,26 +4376,12 @@ def _doctor_command(argv: List[str], config: Config, store: LedgerStore) -> int:
             f"{issue['message']}"
         )
     for issue in issues:
-        if issue["type"] == "shared-capacity":
-            print(
-                "shared-capacity "
-                f"gpu={issue['gpu']} used={issue.get('used_units', issue['count'])} "
-                f"max={issue['limit']} "
-                f"count={issue['count']} "
-                f"{format_local_range(issue['start_at'], issue['end_at'])} "
-                f"ids={','.join(str(item)[:8] for item in issue['reservation_ids'])}"
-            )
-        elif issue["type"] == "exclusive-overlap":
+        if issue["type"] == "exclusive-overlap":
             print(
                 "exclusive-overlap "
                 f"gpu={issue['gpu']} "
                 f"{str(issue['left_id'])[:8]}[{format_local_range(issue['left_start_at'], issue['left_end_at'])}] "
                 f"overlaps {str(issue['right_id'])[:8]}[{format_local_range(issue['right_start_at'], issue['right_end_at'])}]"
-            )
-        elif issue["type"] == "invalid-share-units":
-            print(
-                f"invalid-share-units id={str(issue['reservation_id'])[:8]} "
-                f"value={issue.get('share_units')!r} {issue.get('message', '')}"
             )
         else:
             print(f"{issue.get('type', 'policy-issue')} {issue.get('message', '')}".rstrip())
@@ -4530,43 +4440,6 @@ def _parse_gpu_list(value: str, *, label: str = "--gpu") -> List[int]:
     if len(set(gpus)) != len(gpus):
         raise ValueError(f"{label} must not contain repeated GPU indexes")
     return gpus
-
-
-def _add_share_arguments(parser: argparse.ArgumentParser, config: Config) -> None:
-    parser.add_argument(
-        "-s",
-        "--share",
-        type=int,
-        metavar="SLOTS",
-        help=f"integer shared slots per GPU, from 1 to {config.max_shared_users}",
-    )
-
-
-def _share_units_from_args(
-    args: argparse.Namespace,
-    config: Config,
-    mode: Optional[str],
-) -> Optional[int]:
-    raw_share = getattr(args, "share", None)
-    if raw_share is None:
-        return None
-    if mode in {"x", MODE_EXCLUSIVE}:
-        raise ValueError("--share applies only to shared reservations")
-    return parse_share_units(raw_share, config.max_shared_users)
-
-
-def _reservation_share_label(
-    reservation: dict,
-    config: Config,
-    *,
-    compact: bool = False,
-) -> str:
-    if reservation.get("mode") != MODE_SHARED:
-        return ""
-    units = reservation_share_units(reservation, config.max_shared_users)
-    if compact:
-        return f"req={units} "
-    return f"share={share_text(units, config.max_shared_users)} "
 
 
 def _split_job_command(argv: List[str]) -> tuple[List[str], Optional[List[str]]]:
@@ -4629,7 +4502,7 @@ def _print_booking_advice(
     capacities = advice.memory_capacities_mb
     if not capacities:
         if reservation.get("mode") == MODE_SHARED and expected_memory_mb is None:
-            print("note: GPU memory telemetry unavailable; shared admission used integer slots only")
+            print("note: GPU memory telemetry unavailable; shared admission did not check memory")
         return
 
     snapshots = {item.index: item for item in advice.snapshots}
@@ -4637,7 +4510,6 @@ def _print_booking_advice(
         list_active(store.load(), parse_iso(reservation["start_at"])),
         reservation,
         capacities,
-        config.max_shared_users,
         config.shared_memory_reserve_mb,
     )
     memory_parts = []
@@ -4653,23 +4525,6 @@ def _print_booking_advice(
         memory_parts.append(f"GPU {gpu} physical-free-now={_format_memory_mb(now_free)}{projected_text}")
     if memory_parts:
         print("VRAM: " + "; ".join(memory_parts))
-    if reservation.get("mode") == MODE_SHARED and expected_memory_mb is None:
-        units = reservation_share_units(reservation, config.max_shared_users)
-        assumptions = [
-            inferred_share_memory_mb(
-                max(0, capacities[gpu] - config.shared_memory_reserve_mb),
-                config.max_shared_users,
-                units,
-            )
-            for gpu in selected
-            if gpu in capacities
-        ]
-        if assumptions:
-            print(
-                f"assumption: --mem omitted; budgeted this reservation at "
-                f"{_format_memory_mb(min(assumptions))}/GPU "
-                f"(based on {share_text(units, config.max_shared_users)})"
-            )
 
 
 def _format_memory_mb(value: Optional[int]) -> str:
@@ -4905,7 +4760,6 @@ BOOK
   bk s 1 1h                      shared slot starting now
   bk 2 1h --queue                earliest slot that fits
   bk 1 1h -g 3 -m 12g            choose GPU and expected VRAM
-  bk 1 1h -s 2                    reserve two integer shared slots
   bk 1 1h -t +30m                 exact friendly local time
   bk 1 1h -- command args...     book and schedule a command
   bk a                            guided booking with input recovery
@@ -4930,6 +4784,10 @@ MANAGE
   bk e ID --duration 2h          direct edit
   bk e ID --at 20:00             move using local time
   bk e ID                         running: change future end only
+  bk e ID --shared|--exclusive   switch mode, even while running
+  bk requests [--all] [--json]   requests waiting on you and made by you
+  bk accept ID | bk decline ID   answer a request
+  bk request cancel ID           withdraw your own request
   bk d <number|short_id>         cancel
   bk lg [--limit 100] [--json]   recent personal operation log
 
@@ -4968,14 +4826,14 @@ TIME AND POLICY
   No start: from now; busy is a conflict. --queue: earliest slot.
   Future bookings stop at the administrator horizon (default 30 days).
   Blackouts are rejected or skipped by automatic queueing.
-  Common flags: -g GPU, -e EXCLUDED, -m VRAM, -s SLOTS, -t TIME.
+  Common flags: -g GPU, -e EXCLUDED, -m VRAM, -t TIME.
   Help: -h is the short form of --help on every subcommand.
   Admin help: bk help admin | bk admin data -h.
   Friendly start: -t +30m | 20:00 | "tomorrow 09:00".
   Exact machine start: --start 2030-01-01T20:00:00+08:00.
-  Exclusive is default (`x`); shared: `s`, --mode shared, --share N.
-  --share N reserves N slots/GPU; auto VRAM uses the N/max proportion.
-  Slots and VRAM control admission, not compute bandwidth.
+  Exclusive is default (`x`); shared: `s` or --mode shared.
+  Shared over an exclusive booking files a request its holder accepts.
+  Declared VRAM (-m) is summed for shared admission only.
 
 Run `bk COMMAND --help` or `bk help COMMAND` for more options.
 Plain `bk` opens the prompt; `bk t` opens the full-screen TUI.
@@ -4994,7 +4852,6 @@ def _print_shell_help() -> None:
   slots 2 1h               show read-only earliest booking alternatives
   1 4h [--gpu 0]            booking in the server default mode (exclusive)
   book 1 4h                 explicit alias for the same booking
-  1 4h --share 3            reserve three shared slots (when server maximum is 4)
   s 1 4h [--gpu 0]          shared booking
   x 1 4h [--gpu 0]          exclusive booking
   a | add                   guided booking prompts
@@ -5002,6 +4859,7 @@ def _print_shell_help() -> None:
   preset save NAME 1 30m    save a reusable local preset
   e <number|short_id>       modify your reservation
   d <number|short_id>       cancel your reservation
+  requests | accept ID | decline ID | request cancel ID   share requests
   l | list                  list active reservations
   l --history               show your cancelled and expired reservations
   n | notifications         show administrator notices for this UID
@@ -5248,10 +5106,10 @@ def _print_status(
     if wide_status:
         gpu_header = (
             f"{'GPU':<4} {'Model':<{model_width}} {'Util':>5} {'VRAM free/total':>16} "
-            f"{'Proc':>4} {'State':<10} {'Booked':>6} {'Max':>3} {'X-free':<11}"
+            f"{'Proc':>4} {'State':<10} {'Booked':>6} {'X-free':<11}"
         )
     else:
-        gpu_header = f"{'GPU':<4} {'Util':>5} {'VRAM free/total':>16} {'Proc':>4} {'State':<10} {'Booked':>6} {'Max':>3} {'X-free':<11}"
+        gpu_header = f"{'GPU':<4} {'Util':>5} {'VRAM free/total':>16} {'Proc':>4} {'State':<10} {'Booked':>6} {'X-free':<11}"
     print(style(gpu_header, "muted", enabled=colors))
     for gpu in gpu_snapshots:
         if gpu.memory_total_mb:
@@ -5280,23 +5138,20 @@ def _print_status(
         if any(item.get("mode") == MODE_EXCLUSIVE for item in overlapping_now):
             share = "X"
         else:
-            used_units = sum(
-                reservation_share_units(item, config.max_shared_users)
-                for item in overlapping_now
-                if item.get("mode") == MODE_SHARED
+            share = str(
+                len({int(item.get("uid", -1)) for item in overlapping_now})
             )
-            share = str(used_units)
         x_free = _compact_local_time(_next_exclusive_free(active, gpu.index, now), now)
         if wide_status:
             print(
                 f"{gpu.index:<4} {_clip_text(model_labels.get(gpu.index) or UNKNOWN_DEVICE_NAME, model_width):<{model_width}} {util:>5} {mem:>16} "
                 f"{len(workload_rows):>4} {state_column} {share:>6} "
-                f"{config.max_shared_users:>3} {x_free:<11}"
+                f"{x_free:<11}"
             )
         else:
             print(
                 f"{gpu.index:<4} {util:>5} {mem:>16} {len(workload_rows):>4} "
-                f"{state_column} {share:>6} {config.max_shared_users:>3} {x_free:<11}"
+                f"{state_column} {share:>6} {x_free:<11}"
             )
         if verbose:
             for item in rows:
@@ -5335,7 +5190,7 @@ def _print_status(
         visible_mine = mine[:8]
         if wide_reservations:
             reservation_header = (
-                f"  {'#':>2} {'ID':<8} {'Mode':<9} {'Slots':>5} {'GPU':<8} "
+                f"  {'#':>2} {'ID':<8} {'Mode':<9} {'GPU':<8} "
                 f"{'User':<12} {'VRAM/GPU':>12} {'Job':<10} {'Start':<11} {'End':<11} {'Dur':>7}"
             )
             print(style(reservation_header, "muted", enabled=colors))
@@ -5349,7 +5204,6 @@ def _print_status(
                 mode = style(f"{str(reservation['mode']):<9}", mode_role, enabled=colors)
                 print(
                     f"  {index:>2} {reservation_id} {mode} "
-                    f"{_reservation_slots_column(reservation, config):>5} "
                     f"{_clip_text(gpus, 8):<8} "
                     f"{_clip_text(_owner_label(reservation), 12):<12} "
                     f"{_reservation_memory_column(reservation, config, memory_capacities):>12} "
@@ -5360,7 +5214,6 @@ def _print_status(
             else:
                 print(
                     f"  {index:>2} {_short_id(reservation)} {reservation['mode']:<9} "
-                    f"{_reservation_share_label(reservation, config, compact=True)}"
                     f"G={_clip_text(gpus, 8):<8} {_compact_local_range(reservation['start_at'], reservation['end_at'])}"
                 )
         if len(mine) > len(visible_mine):
@@ -5369,6 +5222,8 @@ def _print_status(
                 "muted",
                 enabled=colors,
             ))
+    for line in pending_request_lines(ledger, actor.uid, now):
+        print(style(line, "warning", enabled=colors))
     if reservations_need_worker(mine, actor.uid):
         worker_status = inspect_worker_status(config, actor)
         print(_worker_status_line(worker_status))
@@ -5382,7 +5237,6 @@ def _print_status(
             for reservation in others:
                 print(
                     f"  {_short_id(reservation)} {reservation['mode']:<9} "
-                    f"{_reservation_share_label(reservation, config)}"
                     f"GPU={','.join(map(str, reservation.get('gpus', []))):<7} "
                     f"{_owner_label(reservation)} "
                     f"{format_local_range(reservation['start_at'], reservation['end_at'])}"
@@ -5400,13 +5254,6 @@ def _print_status(
     print()
 
 
-def _reservation_slots_column(reservation: dict, config: Config) -> str:
-    if reservation.get("mode") == MODE_EXCLUSIVE:
-        return "all"
-    units = reservation_share_units(reservation, config.max_shared_users)
-    return f"{units}/{config.max_shared_users}"
-
-
 def _reservation_memory_column(
     reservation: dict,
     config: Config,
@@ -5417,17 +5264,7 @@ def _reservation_memory_column(
         return _format_memory_mb(int(expected))
     if reservation.get("mode") != MODE_SHARED:
         return "all"
-    units = reservation_share_units(reservation, config.max_shared_users)
-    inferred = [
-        inferred_share_memory_mb(
-            max(0, capacities[gpu] - config.shared_memory_reserve_mb),
-            config.max_shared_users,
-            units,
-        )
-        for gpu in reservation.get("gpus", [])
-        if gpu in capacities
-    ]
-    return f"auto~{_format_memory_mb(min(inferred))}" if inferred else "auto"
+    return "-"
 
 
 def _print_timeline(
@@ -5497,23 +5334,15 @@ def _print_timeline(
                         )
                         continue
                     shared = [item for item in overlapping if item.get("mode") == MODE_SHARED]
-                    mine_units = sum(
-                        reservation_share_units(item, config.max_shared_users)
-                        for item in shared
-                        if int(item.get("uid", -1)) == actor.uid
-                    )
-                    used_units = sum(
-                        reservation_share_units(item, config.max_shared_users)
-                        for item in shared
-                    )
-                    prefix = "M" if mine_units else "S"
+                    sharers = {int(item.get("uid", -1)) for item in shared}
+                    prefix = "M" if actor.uid in sharers else "S"
                     cells.append(
-                        f"{prefix}{used_units}" if used_units < 10 else f"{prefix}+"
+                        f"{prefix}{len(sharers)}" if len(sharers) < 10 else f"{prefix}+"
                     )
             print(_timeline_cells(f"G{gpu}", cells))
     print("Legend: ·· free | ## administrator blackout")
-    print("        M1-M9 total units, includes mine")
-    print("        S1-S9 total units, others only | MX/XX exclusive")
+    print("        M1-M9 sharing users, includes mine")
+    print("        S1-S9 sharing users, others only | MX/XX exclusive")
     visible_blackouts = [
         item
         for item in config.booking_blackouts

@@ -27,7 +27,7 @@ from .jsonl import (
     encode_json_object_line,
     read_json_objects_tail,
 )
-from .ledger_schema import validate_ledger_document
+from .ledger_schema import LEDGER_VERSION, migrate_ledger_document, validate_ledger_document
 from .models import BookingError
 from .policy import ledger_storage_modes
 
@@ -42,6 +42,8 @@ AUDIT_TEXT_LIMITS = {
     "action": 64,
     "reservation_id": 128,
     "op_id": 256,
+    "request_id": 128,
+    "request_kind": 32,
     "mode": 32,
     "start_at": 64,
     "end_at": 64,
@@ -52,8 +54,8 @@ AUDIT_TEXT_LIMITS = {
 }
 
 
-def _empty_ledger() -> dict:
-    return {"version": 1, "reservations": []}
+def empty_ledger() -> dict:
+    return {"version": LEDGER_VERSION, "reservations": [], "share_requests": []}
 
 
 class LedgerCorruptionError(OSError):
@@ -239,7 +241,7 @@ class LedgerStore:
                 os.close(fd)
             backup_count = len(backup_paths)
 
-            self._atomic_write_ledger(_empty_ledger())
+            self._atomic_write_ledger(empty_ledger())
             self.log_path.unlink(missing_ok=True)
             self.journal_path.unlink(missing_ok=True)
             if self.backup_dir.exists():
@@ -550,7 +552,7 @@ class LedgerStore:
 
     def _load_unlocked(self, *, require_modes: bool = False) -> dict:
         if not os.path.lexists(self.ledger_path):
-            return _empty_ledger()
+            return empty_ledger()
         try:
             fd = open_existing_regular(
                 self.ledger_path,
@@ -612,6 +614,9 @@ class LedgerStore:
 
     @staticmethod
     def _validate_ledger(data: dict) -> None:
+        # A version 1 ledger is upgraded in place; the upgraded form is
+        # persisted by the next transaction.
+        migrate_ledger_document(data)
         validate_ledger_document(data)
 
     def _write_journal(self, journal: dict) -> None:
@@ -695,7 +700,7 @@ class LedgerStore:
             try:
                 current = self._load_unlocked(require_modes=True)
             except LedgerCorruptionError:
-                current = _empty_ledger()
+                current = empty_ledger()
             if current.get("last_transaction_id") != journal["transaction_id"]:
                 self._atomic_write_ledger(ledger)
         logs = journal.get("logs", [])
@@ -880,14 +885,6 @@ def _audit_event_view(item: dict, uid: int) -> dict:
         ]
         if isinstance(raw_gpus, list)
         else []
-    )
-    share_units = item.get("share_units")
-    view["share_units"] = (
-        share_units
-        if isinstance(share_units, int)
-        and not isinstance(share_units, bool)
-        and 0 < share_units <= 1_000_000
-        else None
     )
     return view
 

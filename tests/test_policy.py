@@ -25,7 +25,6 @@ class LedgerPolicyTests(unittest.TestCase):
         self.config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             booking_horizon_days=3650,
         )
         self.store = LedgerStore(self.data_dir)
@@ -55,7 +54,6 @@ class LedgerPolicyTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             dir_mode=0o2770,
             storage_gid=os.getgid(),
         )
@@ -66,14 +64,12 @@ class LedgerPolicyTests(unittest.TestCase):
         legacy = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             dir_mode=0o2770,
         )
         ledger = {"policy": policy_for_config(legacy)}
         configured = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             booking_horizon_days=3650,
             dir_mode=0o2770,
             storage_gid=os.getgid(),
@@ -87,7 +83,6 @@ class LedgerPolicyTests(unittest.TestCase):
         configured = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             dir_mode=0o2770,
             storage_gid=os.getgid(),
         )
@@ -95,14 +90,12 @@ class LedgerPolicyTests(unittest.TestCase):
         omitted = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             booking_horizon_days=3650,
             dir_mode=0o2770,
         )
         changed = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             dir_mode=0o2770,
             storage_gid=os.getgid() + 1,
         )
@@ -117,7 +110,6 @@ class LedgerPolicyTests(unittest.TestCase):
         configured = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             booking_horizon_days=3650,
             dir_mode=0o2770,
             storage_gid=os.getgid(),
@@ -132,7 +124,6 @@ class LedgerPolicyTests(unittest.TestCase):
         omitted = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             booking_horizon_days=3650,
             dir_mode=0o2770,
         )
@@ -143,25 +134,13 @@ class LedgerPolicyTests(unittest.TestCase):
 
         self.assertEqual(trusted_store.ledger_path.read_bytes(), original)
 
-    def test_capacity_override_cannot_write_or_generate_agent_context(self):
-        add_booking(self.store, self.config, self.request)
-        original = self.store.ledger_path.read_bytes()
-        override = Config(data_dir=self.data_dir, gpu_count=2, max_shared_users=99)
-
-        with self.assertRaisesRegex(BookingError, "max_shared_reservations_per_gpu"):
-            add_booking(self.store, override, self.request)
-        with self.assertRaisesRegex(BookingError, "max_shared_reservations_per_gpu"):
-            build_agent_context(override, self.store, self.actor)
-
-        self.assertEqual(self.store.ledger_path.read_bytes(), original)
-
     def test_daemon_guard_revalidates_latest_policy_inside_transaction_lock(self):
         add_booking(self.store, self.config, self.request)
         guarded = PolicyGuardedLedgerStore(self.store, self.config, "worker")
         guarded.load()
 
         def replace_policy(ledger):
-            ledger["policy"]["max_shared_reservations_per_gpu"] = 99
+            ledger["policy"]["shared_memory_reserve_mb"] = 99
             return ledger, None, [], True
 
         self.store.transaction(replace_policy)
@@ -200,7 +179,6 @@ class LedgerPolicyTests(unittest.TestCase):
         override = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             slot_minutes=10,
         )
 
@@ -215,7 +193,6 @@ class LedgerPolicyTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             booking_horizon_days=3650,
             slot_minutes=10,
         )

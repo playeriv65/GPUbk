@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from pathlib import Path
 
 from bk.models import MODE_SHARED
 from bk.presets import (
+    PRESET_SCHEMA_VERSION,
     delete_preset,
     get_preset,
     learned_profile,
@@ -32,7 +34,6 @@ class PresetTests(unittest.TestCase):
             "count": 2,
             "duration_seconds": 3600,
             "expected_memory_mb": 12 * 1024,
-            "share_units": 2,
             "preferred_gpus": None,
             "excluded_gpus": [3],
         }
@@ -50,6 +51,19 @@ class PresetTests(unittest.TestCase):
         self.assertTrue(delete_preset("train", self.path))
         self.assertFalse(delete_preset("train", self.path))
 
+    def test_preset_file_with_obsolete_share_units_still_loads(self):
+        document = {
+            "schema_version": PRESET_SCHEMA_VERSION,
+            "presets": [{**self.profile(), "share_units": 2}],
+        }
+        self.path.write_text(json.dumps(document), encoding="utf-8")
+        self.path.chmod(0o600)
+
+        loaded = get_preset("train", self.path)
+
+        self.assertNotIn("share_units", loaded)
+        self.assertEqual(loaded["count"], 2)
+
     def test_three_matching_reservations_produce_a_learned_default(self):
         now = utc_now()
         reservations = []
@@ -62,7 +76,6 @@ class PresetTests(unittest.TestCase):
                     "username": "user1001",
                     "mode": MODE_SHARED,
                     "gpus": [0, 1],
-                    "share_units": 2,
                     "expected_memory_mb": 12 * 1024,
                     "start_at": to_iso(start),
                     "end_at": to_iso(start + timedelta(hours=1)),
@@ -103,7 +116,6 @@ class PresetTests(unittest.TestCase):
             "username": "user1001",
             "mode": MODE_SHARED,
             "gpus": [0, 1],
-            "share_units": 2,
             "expected_memory_mb": 12 * 1024,
             "start_at": to_iso(now),
             "end_at": to_iso(now + timedelta(hours=1)),

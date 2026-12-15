@@ -23,16 +23,20 @@ from .joblogs import (
 )
 from .models import MODE_EXCLUSIVE, MODE_SHARED, Actor, BookingError
 from .scheduler import list_active
-from .sharing import normalize_share_units
 from .service import (
     booking_result_payload,
+    booking_status,
     build_agent_context,
     public_reservation,
     recommend_booking,
+    request_list_payload,
+    request_response_payload,
     resolve_booking_start,
     submit_booking,
     submit_cancellation,
     submit_edit,
+    submit_request_cancellation,
+    submit_request_response,
 )
 from .storage import LedgerStore
 from .timeparse import parse_duration_seconds, parse_memory_mb, parse_start, to_iso, utc_now
@@ -74,7 +78,6 @@ class BkMcpBackend:
         exclude_gpus: Optional[List[int]] = None,
         model: Optional[str] = None,
         expected_memory: Optional[str] = None,
-        share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
         queue: bool = False,
@@ -99,7 +102,6 @@ class BkMcpBackend:
             expected_memory_mb=parse_memory_mb(expected_memory)
             if expected_memory
             else None,
-            share_units=_mcp_share_units(self.config, normalized_mode, share),
             allow_queue=allow_queue,
         )
 
@@ -116,7 +118,6 @@ class BkMcpBackend:
         expected_memory: Optional[str] = None,
         command: Optional[List[str]] = None,
         working_directory: Optional[str] = None,
-        share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
         queue: bool = False,
@@ -143,14 +144,13 @@ class BkMcpBackend:
             expected_memory_mb=parse_memory_mb(expected_memory)
             if expected_memory
             else None,
-            share_units=_mcp_share_units(self.config, normalized_mode, share),
             allow_queue=allow_queue,
             operation_id=operation_id,
             command_argv=command,
             working_directory=working_directory,
         )
         result = submission.result
-        status = "exists" if not result.created else ("queued" if result.queued else "created")
+        status = booking_status(result, "created")
         return booking_result_payload(status, submission, self.actor, self.store.last_warning)
 
     def list_reservations(self, mine_only: bool = False) -> dict:
@@ -160,10 +160,7 @@ class BkMcpBackend:
         return {
             "schema_version": "bk.agent.v1",
             "kind": "reservations",
-            "reservations": [
-                public_reservation(item, self.actor, self.config.max_shared_users)
-                for item in active
-            ],
+            "reservations": [public_reservation(item, self.actor) for item in active],
         }
 
     def usage(
@@ -219,7 +216,6 @@ class BkMcpBackend:
         count: Optional[int] = None,
         expected_memory: Optional[str] = None,
         allow_queue: bool = False,
-        share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
     ) -> dict:
@@ -236,7 +232,6 @@ class BkMcpBackend:
                 model,
                 count,
                 expected_memory,
-                share,
                 host_cpus,
                 host_memory_mb,
             )
@@ -248,7 +243,6 @@ class BkMcpBackend:
         memory_mb = None
         if expected_memory not in {None, "-"}:
             memory_mb = parse_memory_mb(expected_memory)
-        share_units = _mcp_share_units(self.config, normalized_mode, share)
         submission = submit_edit(
             self.config,
             self.store,
@@ -267,13 +261,11 @@ class BkMcpBackend:
             count=count,
             expected_memory_mb=memory_mb,
             update_expected_memory=update_memory,
-            share_units=share_units,
-            update_share_units=share is not None,
             allow_queue=allow_queue,
             operation_id=operation_id,
         )
         result = submission.result
-        status = "exists" if not result.created else ("queued" if result.queued else "updated")
+        status = booking_status(result, "updated")
         return booking_result_payload(status, submission, self.actor, self.store.last_warning)
 
     def cancel(self, reservation_id: str) -> dict:
@@ -287,14 +279,29 @@ class BkMcpBackend:
         return {
             "schema_version": "bk.agent.v1",
             "kind": "cancellation_result",
-            "reservation": public_reservation(
-                cancellation.reservation,
-                self.actor,
-                self.config.max_shared_users,
-            ),
+            "reservation": public_reservation(cancellation.reservation, self.actor),
             "private_job_cleanup": cancellation.cleanup.as_dict(),
             "warning": self.store.last_warning,
         }
+
+    def list_share_requests(self, include_closed: bool = False) -> dict:
+        return request_list_payload(
+            self.store, self.actor, include_closed=include_closed
+        )
+
+    def respond_share_request(self, request_id: str, accept: bool) -> dict:
+        request = submit_request_response(
+            self.config, self.store, self.actor, request_id, accept=accept
+        )
+        return request_response_payload(
+            "accept" if accept else "decline", request, self.actor, self.store
+        )
+
+    def cancel_share_request(self, request_id: str) -> dict:
+        request = submit_request_cancellation(
+            self.config, self.store, self.actor, request_id
+        )
+        return request_response_payload("cancel", request, self.actor, self.store)
 
     def cleanup_private_job_specs(self) -> dict:
         try:
@@ -388,6 +395,8 @@ def create_mcp_server(
         instructions=(
             "Inspect context or call recommend before booking. "
             "Create and edit writes require a stable operation_id. "
+            "Booking shared over another user's exclusive reservation returns a pending request instead; "
+            "answer incoming requests with list_gpu_share_requests and respond_to_gpu_share_request. "
             "When cluster tools are present, use them for cross-node placement and "
             "keep node-qualified reservation IDs. Never reroute an uncertain retry. "
             "Never invent a UID; identity is the MCP process UID."
@@ -439,7 +448,6 @@ def create_mcp_server(
         exclude_gpus: Optional[List[int]] = None,
         model: Optional[str] = None,
         expected_memory: Optional[str] = None,
-        share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
         queue: bool = False,
@@ -457,7 +465,6 @@ def create_mcp_server(
             exclude_gpus=exclude_gpus,
             model=model,
             expected_memory=expected_memory,
-            share=share,
         )
 
     @mcp.tool(annotations=idempotent_write, structured_output=True)
@@ -473,7 +480,6 @@ def create_mcp_server(
         expected_memory: Optional[str] = None,
         command: Optional[List[str]] = None,
         working_directory: Optional[str] = None,
-        share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
         queue: bool = False,
@@ -496,7 +502,6 @@ def create_mcp_server(
             expected_memory=expected_memory,
             command=command,
             working_directory=working_directory,
-            share=share,
         )
 
     @mcp.tool(annotations=read_only, structured_output=True)
@@ -527,7 +532,6 @@ def create_mcp_server(
         count: Optional[int] = None,
         expected_memory: Optional[str] = None,
         allow_queue: bool = False,
-        share: Optional[int] = None,
         host_cpus: Optional[int] = None,
         host_memory_mb: Optional[int] = None,
     ) -> dict[str, object]:
@@ -546,13 +550,27 @@ def create_mcp_server(
             count=count,
             expected_memory=expected_memory,
             allow_queue=allow_queue,
-            share=share,
         )
 
     @mcp.tool(annotations=destructive_write, structured_output=True)
     def cancel_my_gpu_booking(reservation_id: str) -> dict[str, object]:
         """Cancel only a reservation owned by this MCP process UID; short IDs are accepted when unique."""
         return api.cancel(reservation_id)
+
+    @mcp.tool(annotations=read_only, structured_output=True)
+    def list_gpu_share_requests(include_closed: bool = False) -> dict[str, object]:
+        """List share/exclusive requests waiting on this UID (incoming) and made by it (outgoing)."""
+        return api.list_share_requests(include_closed)
+
+    @mcp.tool(annotations=idempotent_write, structured_output=True)
+    def respond_to_gpu_share_request(request_id: str, accept: bool) -> dict[str, object]:
+        """Accept or decline a request that needs this UID's consent; the last consent applies it."""
+        return api.respond_share_request(request_id, accept)
+
+    @mcp.tool(annotations=idempotent_write, structured_output=True)
+    def cancel_my_gpu_share_request(request_id: str) -> dict[str, object]:
+        """Withdraw a pending share/exclusive request made by this UID."""
+        return api.cancel_share_request(request_id)
 
     @mcp.tool(annotations=idempotent_cleanup, structured_output=True)
     def cleanup_my_job_specs() -> dict[str, object]:
@@ -608,8 +626,7 @@ def create_mcp_server(
             exclude_gpus: Optional[List[int]] = None,
             model: Optional[str] = None,
             expected_memory: Optional[str] = None,
-            share: Optional[int] = None,
-            queue: bool = False,
+                queue: bool = False,
         ) -> dict[str, object]:
             """Rank nodes for one-host placement; no start means now, an explicit ISO start is exact, queue=true allows the earliest slot."""
             return cluster_api.recommend(
@@ -621,8 +638,7 @@ def create_mcp_server(
                 exclude_gpus=exclude_gpus,
                 model=model,
                 expected_memory=expected_memory,
-                share=share,
-                queue=queue,
+                    queue=queue,
             )
 
         @mcp.tool(annotations=idempotent_write, structured_output=True)
@@ -636,8 +652,7 @@ def create_mcp_server(
             exclude_gpus: Optional[List[int]] = None,
             model: Optional[str] = None,
             expected_memory: Optional[str] = None,
-            share: Optional[int] = None,
-            command: Optional[List[str]] = None,
+                command: Optional[List[str]] = None,
             queue: bool = False,
         ) -> dict[str, object]:
             """Idempotently place one booking on one cluster node as this process UID."""
@@ -651,8 +666,7 @@ def create_mcp_server(
                 exclude_gpus=exclude_gpus,
                 model=model,
                 expected_memory=expected_memory,
-                share=share,
-                command=command,
+                    command=command,
                 queue=queue,
             )
 
@@ -678,8 +692,7 @@ def create_mcp_server(
             count: Optional[int] = None,
             expected_memory: Optional[str] = None,
             allow_queue: bool = False,
-            share: Optional[int] = None,
-        ) -> dict[str, object]:
+            ) -> dict[str, object]:
             """Idempotently edit NODE/ID on its owning node without failover."""
             return cluster_api.edit(
                 reservation_id=reservation_id,
@@ -693,8 +706,7 @@ def create_mcp_server(
                 count=count,
                 expected_memory=expected_memory,
                 allow_queue=allow_queue,
-                share=share,
-            )
+                )
 
         @mcp.tool(annotations=idempotent_cleanup, structured_output=True)
         def cancel_my_cluster_gpu_booking(
@@ -747,21 +759,6 @@ def _normalize_mode(value: str) -> str:
     if normalized in {"x", MODE_EXCLUSIVE}:
         return MODE_EXCLUSIVE
     raise BookingError("mode must be s/shared or x/exclusive")
-
-
-def _mcp_share_units(
-    config: Config,
-    mode: Optional[str],
-    share: Optional[int],
-) -> Optional[int]:
-    if share is None:
-        return None
-    if mode == MODE_EXCLUSIVE:
-        raise BookingError("share applies only to shared reservations")
-    try:
-        return normalize_share_units(share, config.max_shared_users)
-    except (TypeError, ValueError) as exc:
-        raise BookingError(str(exc)) from exc
 
 
 def _resolve_token(reservations: List[dict], token: str) -> dict:

@@ -21,13 +21,21 @@ def reservation(**updates):
     return record
 
 
+def document(*reservations, **extra):
+    return {
+        "version": 2,
+        "reservations": list(reservations),
+        "share_requests": [],
+        **extra,
+    }
+
+
 class LedgerSchemaTests(unittest.TestCase):
     def test_unknown_fields_remain_forward_compatible(self):
-        ledger = {
-            "version": 1,
-            "future_top_level": {"kept": True},
-            "reservations": [reservation(future_field={"kept": True})],
-        }
+        ledger = document(
+            reservation(future_field={"kept": True}),
+            future_top_level={"kept": True},
+        )
 
         validate_ledger_document(ledger)
 
@@ -35,7 +43,7 @@ class LedgerSchemaTests(unittest.TestCase):
         self.assertTrue(ledger["reservations"][0]["future_field"]["kept"])
 
     def test_removed_quiet_field_is_ignored_on_load(self):
-        ledger = {"version": 1, "reservations": [reservation(quiet=True)]}
+        ledger = document(reservation(quiet=True))
 
         validate_ledger_document(ledger)
 
@@ -61,13 +69,13 @@ class LedgerSchemaTests(unittest.TestCase):
         for record, message in cases:
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, re.escape(message)):
-                    validate_ledger_document({"version": 1, "reservations": [record]})
+                    validate_ledger_document(document(record))
 
     def test_duplicate_reservation_and_edit_operation_ids_are_rejected(self):
         first = reservation()
         second = reservation(username="other")
         with self.assertRaisesRegex(ValueError, "duplicates reservation"):
-            validate_ledger_document({"version": 1, "reservations": [first, second]})
+            validate_ledger_document(document(first, second))
 
         history = [
             {"op_id": "edit-1", "signature": "a"},
@@ -75,10 +83,7 @@ class LedgerSchemaTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(ValueError, "duplicates operation ID"):
             validate_ledger_document(
-                {
-                    "version": 1,
-                    "reservations": [reservation(edit_operations=history)],
-                }
+                document(reservation(edit_operations=history))
             )
 
     def test_operation_ids_are_unique_per_uid_but_not_globally(self):
@@ -88,18 +93,14 @@ class LedgerSchemaTests(unittest.TestCase):
             op_id="agent-request",
         )
         with self.assertRaisesRegex(ValueError, "for UID 1001"):
-            validate_ledger_document(
-                {"version": 1, "reservations": [first, same_uid]}
-            )
+            validate_ledger_document(document(first, same_uid))
 
         other_uid = reservation(
             id="33333333-3333-4333-8333-333333333333",
             uid=1002,
             op_id="agent-request",
         )
-        validate_ledger_document(
-            {"version": 1, "reservations": [first, other_uid]}
-        )
+        validate_ledger_document(document(first, other_uid))
 
 
 if __name__ == "__main__":

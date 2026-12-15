@@ -61,9 +61,7 @@ def policy_for_config(config: Config) -> dict:
     policy = {
         "version": LEDGER_POLICY_VERSION,
         "gpu_count": config.gpu_count,
-        "max_shared_reservations_per_gpu": config.max_shared_users,
         "granularity_seconds": config.slot_seconds,
-        "require_shared_memory": config.require_shared_memory,
         "shared_memory_reserve_mb": config.shared_memory_reserve_mb,
         "file_mode": f"{config.file_mode:04o}",
         "dir_mode": f"{config.dir_mode:04o}",

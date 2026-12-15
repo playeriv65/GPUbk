@@ -56,10 +56,10 @@ from .config import (
     BROKER_GROUP_SOCKET_MODE,
     CONFIG_UPDATE_JOURNAL_NAME,
     CONFIG_VERSION,
+    IGNORED_CONFIG_KEYS,
     MAX_GPU_COUNT,
     MAX_BOOKING_HORIZON_DAYS,
     MAX_BOOKING_DURATION_HOURS,
-    MAX_SHARED_UNITS,
     SYSTEM_CONFIG_FILE,
     Config,
     load_config,
@@ -137,8 +137,6 @@ class AdminInitPlan:
     access: str
     gpu_count: int
     slot_minutes: int
-    max_shared_users: int
-    require_shared_memory: bool
     service: AdminIdentity
     group_name: Optional[str]
     broker_gid: Optional[int]
@@ -155,9 +153,7 @@ class AdminInitPlan:
             "data_dir": str(self.data_dir),
             "gpu_count": self.gpu_count,
             "slot_minutes": self.slot_minutes,
-            "max_shared_users": self.max_shared_users,
             "queue_search_hours": 168,
-            "require_shared_memory": self.require_shared_memory,
             "shared_memory_reserve_mb": 512,
             "monitor_uid": self.service.uid,
             "broker_socket": str(self.broker_socket),
@@ -194,10 +190,8 @@ class AdminInitPlan:
             },
             "gpu_count": self.gpu_count,
             "slot_minutes": self.slot_minutes,
-            "max_shared_users": self.max_shared_users,
             "disabled_gpus": list(self.disabled_gpus),
             "gpu_priority": {str(gpu): priority for gpu, priority in self.gpu_priority},
-            "require_shared_memory": self.require_shared_memory,
             "service": {
                 "uid": self.service.uid,
                 "username": self.service.username,
@@ -289,9 +283,6 @@ class AdminGpuPolicyPlan:
     desired_disabled_gpus: tuple[int, ...]
     current_gpu_priority: tuple[tuple[int, int], ...]
     desired_gpu_priority: tuple[tuple[int, int], ...]
-    current_require_shared_memory: bool
-    desired_require_shared_memory: bool
-    require_shared_memory_update: Optional[bool]
     current_document: dict
     desired_document: dict
     blockers: tuple[str, ...]
@@ -301,6 +292,8 @@ class AdminGpuPolicyPlan:
     current_max_booking_duration_hours: int = 30 * 24
     desired_max_booking_duration_hours: int = 30 * 24
     max_booking_duration_hours_update: Optional[int] = None
+    # Obsolete share-slot keys dropped from the rewritten document.
+    removed_obsolete_keys: tuple[str, ...] = ()
     current_booking_blackouts: tuple[tuple[str, str, str], ...] = ()
     desired_booking_blackouts: tuple[tuple[str, str, str], ...] = ()
     booking_blackouts_update: Optional[tuple[tuple[str, str, str], ...]] = None
@@ -326,7 +319,6 @@ class AdminGpuPolicyPlan:
                 "gpu_priority": {
                     str(gpu): priority for gpu, priority in self.current_gpu_priority
                 },
-                "require_shared_memory": self.current_require_shared_memory,
                 "booking_horizon_days": self.current_booking_horizon_days,
                 "max_booking_duration_hours": self.current_max_booking_duration_hours,
                 "booking_blackouts": _public_blackouts(self.current_booking_blackouts),
@@ -338,7 +330,6 @@ class AdminGpuPolicyPlan:
                 "gpu_priority": {
                     str(gpu): priority for gpu, priority in self.desired_gpu_priority
                 },
-                "require_shared_memory": self.desired_require_shared_memory,
                 "booking_horizon_days": self.desired_booking_horizon_days,
                 "max_booking_duration_hours": self.desired_max_booking_duration_hours,
                 "booking_blackouts": _public_blackouts(self.desired_booking_blackouts),
@@ -390,19 +381,6 @@ def run_admin_cli(argv: Sequence[str]) -> int:
     install_parser.add_argument("--disabled-gpus")
     install_parser.add_argument("--gpu-priority")
     install_parser.add_argument("--slot-minutes", type=int)
-    install_parser.add_argument("--max-shared-users", type=int)
-    install_memory = install_parser.add_mutually_exclusive_group()
-    install_memory.add_argument(
-        "--require-shared-memory",
-        dest="require_shared_memory",
-        action="store_true",
-    )
-    install_memory.add_argument(
-        "--allow-implicit-shared-memory",
-        dest="require_shared_memory",
-        action="store_false",
-    )
-    install_parser.set_defaults(require_shared_memory=None)
     install_parser.add_argument("--python-executable", type=Path)
     install_parser.add_argument(
         "--command-path",
@@ -470,20 +448,6 @@ def run_admin_cli(argv: Sequence[str]) -> int:
         help="lower preference tiers as GPU=LEVEL pairs, e.g. 6=10,7=20",
     )
     init_parser.add_argument("--slot-minutes", type=int)
-    init_parser.add_argument("--max-shared-users", type=int)
-    memory = init_parser.add_mutually_exclusive_group()
-    memory.add_argument(
-        "--require-shared-memory",
-        dest="require_shared_memory",
-        action="store_true",
-        help="require a resolved VRAM budget; auto needs complete GPU memory telemetry",
-    )
-    memory.add_argument(
-        "--allow-implicit-shared-memory",
-        dest="require_shared_memory",
-        action="store_false",
-    )
-    init_parser.set_defaults(require_shared_memory=None)
     init_parser.add_argument(
         "--yes", action="store_true", help="apply without confirmation"
     )
@@ -543,20 +507,6 @@ def run_admin_cli(argv: Sequence[str]) -> int:
         action="store_true",
         help="restore equal administrator preference for every GPU",
     )
-    shared_memory = policy_parser.add_mutually_exclusive_group()
-    shared_memory.add_argument(
-        "--require-shared-memory",
-        dest="require_shared_memory",
-        action="store_true",
-        help="require every shared reservation to resolve a per-GPU VRAM budget",
-    )
-    shared_memory.add_argument(
-        "--allow-implicit-shared-memory",
-        dest="require_shared_memory",
-        action="store_false",
-        help="allow shared reservations to omit VRAM and retain automatic estimation",
-    )
-    policy_parser.set_defaults(require_shared_memory=None)
     policy_parser.add_argument(
         "--booking-horizon-days",
         type=int,
@@ -2061,16 +2011,6 @@ def _validate_existing_install_arguments(
         )
     compare("--gpu-count", args.gpu_count, document.get("gpu_count"))
     compare("--slot-minutes", args.slot_minutes, document.get("slot_minutes"))
-    compare(
-        "--max-shared-users",
-        args.max_shared_users,
-        document.get("max_shared_users"),
-    )
-    compare(
-        "--require-shared-memory/--allow-implicit-shared-memory",
-        args.require_shared_memory,
-        document.get("require_shared_memory"),
-    )
 
     gpu_count = document.get("gpu_count")
     if isinstance(gpu_count, bool) or not isinstance(gpu_count, int):
@@ -2132,7 +2072,6 @@ def _run_admin_gpu_policy(args: argparse.Namespace) -> int:
             args.enable_all,
             args.gpu_priority is not None,
             args.clear_priority,
-            args.require_shared_memory is not None,
             args.booking_horizon_days is not None,
             args.max_booking_hours is not None,
             args.monitor_interval is not None,
@@ -2185,7 +2124,6 @@ def _run_admin_gpu_policy(args: argparse.Namespace) -> int:
         config_file,
         disabled_gpus=disabled_value,
         gpu_priority=priority_value,
-        require_shared_memory=args.require_shared_memory,
         booking_horizon_days=args.booking_horizon_days,
         max_booking_duration_hours=args.max_booking_hours,
         booking_blackouts=blackout_value,
@@ -2245,11 +2183,11 @@ def _print_gpu_policy_plan(plan: AdminGpuPolicyPlan) -> None:
     print(f"  disabled desired:  {desired_disabled}")
     print(f"  priority current:  {current_priority}")
     print(f"  priority desired:  {desired_priority}")
-    print(
-        "  shared VRAM:       "
-        f"{'required' if plan.current_require_shared_memory else 'automatic'} -> "
-        f"{'required' if plan.desired_require_shared_memory else 'automatic'}"
-    )
+    if plan.removed_obsolete_keys:
+        print(
+            "  obsolete keys:     removed "
+            f"{', '.join(plan.removed_obsolete_keys)} (share slots no longer exist)"
+        )
     print(
         "  booking horizon:   "
         f"{plan.current_booking_horizon_days}d -> "
@@ -2896,7 +2834,6 @@ def inspect_admin_gpu_policy(
     *,
     disabled_gpus: object = None,
     gpu_priority: object = None,
-    require_shared_memory: Optional[bool] = None,
     booking_horizon_days: Optional[int] = None,
     max_booking_duration_hours: Optional[int] = None,
     booking_blackouts: object = None,
@@ -2912,18 +2849,6 @@ def inspect_admin_gpu_policy(
     gpu_count = document.get("gpu_count")
     if isinstance(gpu_count, bool) or not isinstance(gpu_count, int):
         raise BookingError("trusted configuration gpu_count is invalid")
-    current_require_shared_memory = document.get("require_shared_memory", False)
-    if not isinstance(current_require_shared_memory, bool):
-        raise BookingError("trusted configuration require_shared_memory is invalid")
-    if require_shared_memory is not None and not isinstance(
-        require_shared_memory, bool
-    ):
-        raise BookingError("shared memory policy must be a boolean")
-    desired_require_shared_memory = (
-        current_require_shared_memory
-        if require_shared_memory is None
-        else require_shared_memory
-    )
     current_booking_horizon_days = document.get("booking_horizon_days", 30)
     if (
         isinstance(current_booking_horizon_days, bool)
@@ -3021,6 +2946,11 @@ def inspect_admin_gpu_policy(
         raise BookingError(str(exc)) from exc
 
     desired_document = dict(document)
+    removed_obsolete_keys = tuple(
+        key for key in IGNORED_CONFIG_KEYS if key in desired_document
+    )
+    for key in removed_obsolete_keys:
+        del desired_document[key]
     if desired_disabled:
         desired_document["disabled_gpus"] = list(desired_disabled)
     else:
@@ -3031,8 +2961,6 @@ def inspect_admin_gpu_policy(
         }
     else:
         desired_document.pop("gpu_priority", None)
-    if require_shared_memory is not None:
-        desired_document["require_shared_memory"] = desired_require_shared_memory
     if booking_horizon_days is not None:
         desired_document["booking_horizon_days"] = desired_booking_horizon_days
     if max_booking_duration_hours is not None:
@@ -3089,9 +3017,7 @@ def inspect_admin_gpu_policy(
         desired_disabled_gpus=desired_disabled,
         current_gpu_priority=current_priority,
         desired_gpu_priority=desired_priority,
-        current_require_shared_memory=current_require_shared_memory,
-        desired_require_shared_memory=desired_require_shared_memory,
-        require_shared_memory_update=require_shared_memory,
+        removed_obsolete_keys=removed_obsolete_keys,
         current_booking_horizon_days=current_booking_horizon_days,
         desired_booking_horizon_days=desired_booking_horizon_days,
         booking_horizon_days_update=booking_horizon_days,
@@ -3133,7 +3059,6 @@ def apply_admin_gpu_policy(
         plan.config_file,
         disabled_gpus=plan.desired_disabled_gpus,
         gpu_priority=plan.desired_gpu_priority,
-        require_shared_memory=plan.require_shared_memory_update,
         booking_horizon_days=plan.booking_horizon_days_update,
         max_booking_duration_hours=plan.max_booking_duration_hours_update,
         booking_blackouts=plan.booking_blackouts_update,
@@ -3212,11 +3137,7 @@ def apply_admin_gpu_policy(
                     "fields": [
                         "disabled_gpus",
                         "gpu_priority",
-                        *(
-                            ["require_shared_memory"]
-                            if fresh.require_shared_memory_update is not None
-                            else []
-                        ),
+                        *fresh.removed_obsolete_keys,
                         *(
                             ["booking_horizon_days"]
                             if fresh.booking_horizon_days_update is not None
@@ -3290,7 +3211,6 @@ def apply_admin_gpu_policy(
         "gpu_priority": {
             str(gpu): priority for gpu, priority in fresh.desired_gpu_priority
         },
-        "require_shared_memory": fresh.desired_require_shared_memory,
         "booking_horizon_days": fresh.desired_booking_horizon_days,
         "booking_blackouts": _public_blackouts(fresh.desired_booking_blackouts),
         "monitor_interval_seconds": fresh.desired_monitor_interval_seconds,
@@ -5777,22 +5697,6 @@ def _build_plan(
         args.slot_minutes if args.slot_minutes is not None else DEFAULT_SLOT_MINUTES,
         enabled=interactive and args.slot_minutes is None,
     )
-    max_shared_users = _ask_int(
-        "Maximum shared slots per GPU",
-        args.max_shared_users if args.max_shared_users is not None else 2,
-        minimum=1,
-        maximum=MAX_SHARED_UNITS,
-        enabled=interactive and args.max_shared_users is None,
-    )
-    require_shared_memory = (
-        args.require_shared_memory
-        if args.require_shared_memory is not None
-        else _ask_bool(
-            "Require a resolved VRAM budget for shared bookings",
-            False,
-            enabled=interactive,
-        )
-    )
 
     return AdminInitPlan(
         config_file=_absolute_path(args.config_file),
@@ -5800,8 +5704,6 @@ def _build_plan(
         access=access,
         gpu_count=gpu_count,
         slot_minutes=slot_minutes,
-        max_shared_users=max_shared_users,
-        require_shared_memory=require_shared_memory,
         service=service,
         group_name=group_name,
         broker_gid=broker_gid,
@@ -5882,8 +5784,6 @@ def _validate_plan(plan: AdminInitPlan) -> None:
         data_dir=plan.data_dir,
         gpu_count=plan.gpu_count,
         slot_minutes=plan.slot_minutes,
-        max_shared_users=plan.max_shared_users,
-        require_shared_memory=plan.require_shared_memory,
         monitor_uid=plan.service.uid,
         file_mode=plan.file_mode,
         dir_mode=plan.dir_mode,
@@ -6204,7 +6104,6 @@ def _print_plan(plan: AdminInitPlan, inspection: AdminInspection) -> None:
     print(f"  data:       {plan.data_dir}")
     print(f"  config:     {plan.config_file}")
     print(f"  time slice: {plan.slot_minutes} minutes")
-    print(f"  sharing:    max {plan.max_shared_users} slots per GPU")
     if plan.disabled_gpus:
         print(f"  disabled:   {','.join(map(str, plan.disabled_gpus))}")
     if plan.gpu_priority:

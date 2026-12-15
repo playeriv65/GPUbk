@@ -35,7 +35,6 @@ from bk.tui import (
     _build_add_preview,
     _announcement_banner_lines,
     _blackout_overlaps,
-    _capacity_text,
     _cell_for_gpu,
     _clear_now_label_slot,
     _collector_label,
@@ -45,8 +44,6 @@ from bk.tui import (
     _duration_detail_text,
     _duration_text,
     _editor_banner_text,
-    _editor_shared_slot_usage,
-    _editor_slot_usage_text,
     _footer_label,
     _gpu_label,
     _gpu_booking_header,
@@ -152,7 +149,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def setUp(self):
         isolate_from_live_gpus(self)
-        self.config = Config(data_dir=Path("/tmp/bk-tui-test"), gpu_count=2, max_shared_users=2)
+        self.config = Config(data_dir=Path("/tmp/bk-tui-test"), gpu_count=2)
         self.start = ceil_5m(utc_now() + timedelta(days=1))
         self.end = self.start + timedelta(minutes=30)
 
@@ -167,13 +164,12 @@ class TuiAddPreviewTests(unittest.TestCase):
         )
 
     def ledger(self, reservations):
-        return {"version": 1, "reservations": reservations}
+        return {"version": 2, "reservations": reservations, "share_requests": []}
 
     def test_compact_header_and_footers_fit_minimum_terminal_width(self):
         config = Config(
             data_dir=Path("/home/example/.local/share/a-very-long-bk-trial-name"),
             gpu_count=8,
-            max_shared_users=3,
             tui_refresh_seconds=2.5,
         )
         width = 72
@@ -182,7 +178,7 @@ class TuiAddPreviewTests(unittest.TestCase):
         self.assertLessEqual(len(title), width - 1)
         self.assertLessEqual(len(details), width - 1)
         self.assertTrue(title.endswith("5m"), title)
-        self.assertTrue(details.endswith("capacity"), details)
+        self.assertTrue(details.endswith("GPUs=8/8"), details)
         self.assertIn("monitor=not-seen", details)
         self.assertIn("worker=idle", details)
         self.assertNotIn("data=", details)
@@ -268,13 +264,12 @@ class TuiAddPreviewTests(unittest.TestCase):
             "start_at": "2030-01-01T09:00:00Z",
             "end_at": "2030-01-01T10:30:00Z",
             "status": "active",
-            "share_units": 3,
             "expected_memory_mb": 12288,
         }
 
         lines = _reservation_detail_lines(
             reservation,
-            Config(data_dir=Path("/tmp/gpubk-detail-test"), gpu_count=4, max_shared_users=4),
+            Config(data_dir=Path("/tmp/gpubk-detail-test"), gpu_count=4),
             Actor(uid=1002, username="bob"),
         )
         text = "\n".join(lines)
@@ -282,7 +277,7 @@ class TuiAddPreviewTests(unittest.TestCase):
         self.assertIn(reservation["id"], text)
         self.assertIn("alice (UID 1001) - read-only", text)
         self.assertIn("GPUs: 0,2", text)
-        self.assertIn("request 3; server max 4", text)
+        self.assertNotIn("slot", text)
         self.assertIn("Expected VRAM/GPU: 12.0 GiB", text)
         self.assertIn("Duration: 1h30m", text)
 
@@ -567,7 +562,6 @@ class TuiAddPreviewTests(unittest.TestCase):
         config = Config(
             data_dir=Path("/tmp/bk-tui-ten-minute-test"),
             gpu_count=2,
-            max_shared_users=2,
             slot_minutes=10,
         )
         state = TuiState()
@@ -703,80 +697,6 @@ class TuiAddPreviewTests(unittest.TestCase):
         self.assertEqual(preview.start, self.start)
         self.assertEqual(preview.end, self.end)
 
-    def test_preview_rejects_shared_overlap_over_record_limit(self):
-        existing = [
-            reservation("one", os.getuid(), MODE_SHARED, [0], self.start, self.end),
-            reservation("two", os.getuid(), MODE_SHARED, [0], self.start, self.end),
-        ]
-
-        preview = _build_add_preview(self.ledger(existing), self.config, self.state(), self.start)
-
-        self.assertFalse(preview.valid)
-        self.assertTrue(preview.blink)
-        self.assertIn("shared capacity full", preview.reason)
-
-    def test_preview_checks_weighted_capacity_and_carries_share_metadata(self):
-        config = Config(
-            data_dir=Path("/tmp/bk-tui-test"),
-            gpu_count=1,
-            max_shared_users=4,
-        )
-        existing = reservation("one", os.getuid(), MODE_SHARED, [0], self.start, self.end)
-        existing["share_units"] = 2
-        state = self.state()
-        state.add_share_units = 2
-
-        valid = _build_add_preview(self.ledger([existing]), config, state, self.start)
-        state.add_share_units = 3
-        blocked = _build_add_preview(self.ledger([existing]), config, state, self.start)
-
-        self.assertTrue(valid.valid, valid.reason)
-        self.assertEqual((valid.share_units, valid.share_capacity), (2, 4))
-        self.assertFalse(blocked.valid)
-        self.assertIn("projected 5, maximum 4", blocked.reason)
-
-    def test_editor_slot_usage_reports_selected_gpus_and_excludes_edited_booking(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            config = Config(
-                data_dir=Path(tmp),
-                gpu_count=2,
-                max_shared_users=4,
-            )
-            store = LedgerStore(config.data_dir)
-            existing = add_booking(
-                store,
-                config,
-                BookingRequest(
-                    actor=Actor(1001, "alice"),
-                    count=1,
-                    duration_seconds=30 * 60,
-                    start_at=self.start,
-                    mode=MODE_SHARED,
-                    preferred_gpus=[0],
-                    allow_queue=False,
-                    share_units=2,
-                ),
-            ).reservation
-            state = TuiState(
-                add_mode=True,
-                editor_view_start=self.start,
-                add_start_steps=0,
-                add_duration_steps=6,
-                add_selected_gpus={0, 1},
-            )
-
-            usage = _editor_shared_slot_usage(config, store, state)
-            self.assertEqual(usage, {0: 2, 1: 0})
-            self.assertEqual(_editor_slot_usage_text(usage), "used=G0:2,G1:0")
-
-            state.add_mode = False
-            state.edit_mode = True
-            state.edit_reservation_id = existing["id"]
-            self.assertEqual(
-                _editor_shared_slot_usage(config, store, state),
-                {0: 0, 1: 0},
-            )
-
     def test_preview_rejects_a_start_before_the_current_five_minute_interval(self):
         now = datetime(2030, 1, 1, 17, 2, tzinfo=timezone.utc)
         state = self.state()
@@ -896,7 +816,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_gpu_focus_navigation_and_add_uses_focused_gpu(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=2, max_shared_users=2)
+            config = Config(data_dir=Path(tmp), gpu_count=2)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             add_booking(
@@ -923,7 +843,6 @@ class TuiAddPreviewTests(unittest.TestCase):
             config = Config(
                 data_dir=root / "data",
                 gpu_count=2,
-                max_shared_users=2,
                 job_log_dir=root / "private-jobs",
             )
             store = LedgerStore(config.data_dir)
@@ -953,7 +872,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_add_auto_find_switches_to_an_available_gpu_without_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=2, max_shared_users=1)
+            config = Config(data_dir=Path(tmp), gpu_count=2)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             add_booking(
@@ -979,7 +898,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_add_auto_find_preserves_the_selected_gpu_count(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=3, max_shared_users=1)
+            config = Config(data_dir=Path(tmp), gpu_count=3)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             add_booking(
@@ -1001,7 +920,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_add_fixed_find_keeps_selected_gpu_and_jumps_to_its_next_slot(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=2, max_shared_users=1)
+            config = Config(data_dir=Path(tmp), gpu_count=2)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             add_booking(
@@ -1026,7 +945,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_add_fixed_find_requires_a_gpu_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=2, max_shared_users=1)
+            config = Config(data_dir=Path(tmp), gpu_count=2)
             store = LedgerStore(config.data_dir)
             state = self.state(gpus=set())
             state.editor_view_start = self.start
@@ -1039,7 +958,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_manual_adjustment_clears_auto_find_feedback(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=1, max_shared_users=1)
+            config = Config(data_dir=Path(tmp), gpu_count=1)
             store = LedgerStore(config.data_dir)
             state = self.state()
             state.editor_view_start = self.start
@@ -1052,7 +971,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_number_key_sets_gpu_count_and_finds_earliest_slot(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=3, max_shared_users=1)
+            config = Config(data_dir=Path(tmp), gpu_count=3)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             add_booking(
@@ -1072,7 +991,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_earliest_search_keeps_now_anchor_after_an_automatic_jump(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=1, max_shared_users=1)
+            config = Config(data_dir=Path(tmp), gpu_count=1)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             add_booking(
@@ -1105,7 +1024,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_manual_time_move_sets_the_earliest_search_anchor(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=1, max_shared_users=1)
+            config = Config(data_dir=Path(tmp), gpu_count=1)
             store = LedgerStore(config.data_dir)
             state = self.state(mode=MODE_EXCLUSIVE)
             state.editor_view_start = self.start
@@ -1121,7 +1040,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_nearest_search_is_a_separate_key_and_prefers_the_left_tie(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=1, max_shared_users=1)
+            config = Config(data_dir=Path(tmp), gpu_count=1)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             target = self.start + timedelta(hours=1)
@@ -1187,7 +1106,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_arrow_navigation_moves_between_gpu_and_reservation_focus(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=4, max_shared_users=2)
+            config = Config(data_dir=Path(tmp), gpu_count=4)
             store = LedgerStore(config.data_dir)
             state = TuiState(focus=FOCUS_RESERVATIONS, selected=0)
 
@@ -1225,7 +1144,7 @@ class TuiAddPreviewTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in detail], ["visible"])
 
     def test_edit_preview_ignores_the_reservation_being_edited(self):
-        config = Config(data_dir=Path("/tmp/bk-tui-test"), gpu_count=1, max_shared_users=1)
+        config = Config(data_dir=Path("/tmp/bk-tui-test"), gpu_count=1)
         existing = reservation("mine", os.getuid(), MODE_SHARED, [0], self.start, self.end)
         state = TuiState(
             edit_mode=True,
@@ -1303,7 +1222,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_edit_auto_find_excludes_original_reservation(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=1, max_shared_users=1)
+            config = Config(data_dir=Path(tmp), gpu_count=1)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             created = add_booking(
@@ -1324,7 +1243,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_edit_reset_restores_original_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=2, max_shared_users=2)
+            config = Config(data_dir=Path(tmp), gpu_count=2)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             created = add_booking(
@@ -1349,7 +1268,7 @@ class TuiAddPreviewTests(unittest.TestCase):
 
     def test_timeline_edit_submits_exact_updated_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=2, max_shared_users=2)
+            config = Config(data_dir=Path(tmp), gpu_count=2)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             created = add_booking(
@@ -1372,7 +1291,6 @@ class TuiAddPreviewTests(unittest.TestCase):
             _handle_add_key(ord(" "), config, store, state)
             _handle_add_key(curses.KEY_DOWN, config, store, state)
             _handle_add_key(ord(" "), config, store, state)
-            _handle_add_key(ord("x"), config, store, state)
             _handle_add_key(10, config, store, state)
 
             updated = next(
@@ -1382,14 +1300,51 @@ class TuiAddPreviewTests(unittest.TestCase):
             )
             self.assertFalse(state.editor_active)
             self.assertEqual(state.message, f"updated {created.reservation['id'][:6]}")
-            self.assertEqual(updated["mode"], MODE_EXCLUSIVE)
+            self.assertEqual(updated["mode"], MODE_SHARED)
             self.assertEqual(updated["gpus"], [1])
             self.assertEqual(updated["start_at"], iso(self.start + timedelta(minutes=5)))
             self.assertEqual(updated["end_at"], iso(self.start + timedelta(minutes=40)))
 
+    def test_timeline_edit_switches_mode_only_as_its_own_edit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Config(data_dir=Path(tmp), gpu_count=2)
+            store = LedgerStore(config.data_dir)
+            actor = Actor(uid=os.getuid(), username="current")
+            created = add_booking(
+                store,
+                config,
+                BookingRequest(
+                    actor=actor,
+                    count=1,
+                    duration_seconds=30 * 60,
+                    start_at=self.start,
+                    mode=MODE_SHARED,
+                    preferred_gpus=[0],
+                ),
+            )
+            state = TuiState(selected=_own_reservation_index(store, created.reservation["id"]))
+            _start_edit_select(config, store, state)
+
+            _handle_add_key(curses.KEY_RIGHT, config, store, state)
+            _handle_add_key(ord("x"), config, store, state)
+            _handle_add_key(10, config, store, state)
+            self.assertTrue(state.editor_active)
+            self.assertTrue(state.error)
+            self.assertIn("its own edit", state.message)
+
+            _handle_add_key(curses.KEY_LEFT, config, store, state)
+            _handle_add_key(10, config, store, state)
+            self.assertFalse(state.editor_active, state.message)
+            modes = {
+                item["mode"]
+                for item in store.load()["reservations"]
+                if item.get("status") == "active"
+            }
+            self.assertEqual(modes, {MODE_EXCLUSIVE})
+
     def test_conflicting_timeline_edit_stays_open_and_keeps_original(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(data_dir=Path(tmp), gpu_count=2, max_shared_users=2)
+            config = Config(data_dir=Path(tmp), gpu_count=2)
             store = LedgerStore(config.data_dir)
             actor = Actor(uid=os.getuid(), username="current")
             target = add_booking(
@@ -1421,16 +1376,6 @@ class TuiAddPreviewTests(unittest.TestCase):
             self.assertIn("conflict", state.message)
             self.assertEqual(original["mode"], MODE_SHARED)
             self.assertEqual(original["gpus"], [0])
-
-    def test_capacity_text_reports_this_reservations_share(self):
-        active = [
-            reservation("one", os.getuid(), MODE_SHARED, [0], self.start, self.end),
-            reservation("two", os.getuid(), MODE_SHARED, [0], self.start, self.end),
-            reservation("exclusive", os.getuid(), MODE_EXCLUSIVE, [1], self.start, self.end),
-        ]
-
-        self.assertEqual(_capacity_text(active[0], active, 2), "1/2")
-        self.assertEqual(_capacity_text(active[2], active, 2), "-")
 
     def test_two_shared_reservations_split_gpu_band_into_vertical_lanes(self):
         active = [
@@ -1525,65 +1470,6 @@ class TuiAddPreviewTests(unittest.TestCase):
         self.assertFalse(cells[1][2] & curses.A_BLINK)
         self.assertTrue(cells[2][2] & curses.A_BLINK)
 
-    def test_weighted_shares_receive_proportional_subcells(self):
-        large = reservation("large", os.getuid(), MODE_SHARED, [0], self.start, self.end)
-        small = reservation("small", os.getuid() + 1, MODE_SHARED, [0], self.start, self.end)
-        large["share_units"] = 3
-        small["share_units"] = 1
-        active = [large, small]
-        color_map = _reservation_color_map(active)
-        pair_key = tuple(sorted((color_map["large"], color_map["small"])))
-        old_pairs = dict(MIXED_COLOR_PAIRS)
-        MIXED_COLOR_PAIRS[pair_key] = 99
-        try:
-            first = _cell_for_gpu(
-                0,
-                color_map,
-                active,
-                self.start,
-                self.start + timedelta(minutes=5),
-                "small",
-                col=0,
-                shared_limit=4,
-            )
-            second = _cell_for_gpu(
-                0,
-                color_map,
-                active,
-                self.start,
-                self.start + timedelta(minutes=5),
-                "small",
-                col=1,
-                shared_limit=4,
-            )
-        finally:
-            MIXED_COLOR_PAIRS.clear()
-            MIXED_COLOR_PAIRS.update(old_pairs)
-
-        self.assertEqual(first[:2], (SPLIT_CHAR, 99))
-        self.assertTrue(first[2] & curses.A_BLINK)
-        self.assertEqual(second[:2], (BAR_CHAR, color_map["large"]))
-        self.assertFalse(second[2] & curses.A_BLINK)
-        self.assertEqual(_capacity_text(large, active, 4), "3/4")
-
-    def test_solid_shared_style_uses_full_bar_until_another_booking_overlaps(self):
-        one = reservation("one", os.getuid(), MODE_SHARED, [0], self.start, self.end)
-        one["share_units"] = 1
-        color_map = _reservation_color_map([one])
-
-        cell = _cell_for_gpu(
-            0,
-            color_map,
-            [one],
-            self.start,
-            self.start + timedelta(minutes=5),
-            None,
-            shared_limit=4,
-            shared_style="solid",
-        )
-
-        self.assertEqual(cell[:2], (SHARED_START_CHAR, color_map["one"]))
-
     def test_short_shared_reservation_has_a_visible_two_edge_marker(self):
         short = reservation(
             "short",
@@ -1602,7 +1488,6 @@ class TuiAddPreviewTests(unittest.TestCase):
             self.start,
             self.start + timedelta(hours=1),
             None,
-            shared_limit=4,
         )
 
         self.assertEqual(cell[:2], (SHARED_SHORT_CHAR, color_map["short"]))
@@ -1626,7 +1511,6 @@ class TuiAddPreviewTests(unittest.TestCase):
             self.start,
             self.start + timedelta(hours=2),
             None,
-            shared_limit=4,
         )
 
         self.assertEqual(cell[:2], (SHARED_SHORT_CHAR, color_map["exclusive-short"]))
@@ -1784,12 +1668,12 @@ class TuiAddPreviewTests(unittest.TestCase):
         self.assertEqual(_duration_detail_text(duration), "124h20m (5d4h20m)")
 
     def test_gpu_label_is_compact_and_shows_shared_peak(self):
-        label = _gpu_label(GpuSnapshot(index=0, name="unknown"), 30, peak_shared=4, shared_limit=4)
-        narrow = _gpu_label(GpuSnapshot(index=0, name="unknown"), 20, peak_shared=4, shared_limit=4)
+        label = _gpu_label(GpuSnapshot(index=0, name="unknown"), 30, peak_shared=4)
+        narrow = _gpu_label(GpuSnapshot(index=0, name="unknown"), 20, peak_shared=4)
 
         self.assertEqual(label.split()[0], "0")
-        self.assertIn("4/4", label)
-        self.assertIn("4/4", narrow)
+        self.assertEqual(label.split()[1], "4")
+        self.assertEqual(narrow.split()[1], "4")
         self.assertNotIn("unknown", label)
 
     def test_compact_gpu_header_aligns_with_row_metrics(self):
@@ -1802,12 +1686,12 @@ class TuiAddPreviewTests(unittest.TestCase):
         )
         width = _timeline_label_width(80)
         header = _gpu_metrics_header(width)
-        row = _gpu_row_label(gpu, width, peak_shared=2, shared_limit=4)
+        row = _gpu_row_label(gpu, width, peak_shared=2)
 
         self.assertEqual(width, 21)
         self.assertEqual(len(header), width)
         self.assertEqual(header.index("GPU") + len("GPU"), row.index("7") + len("7"))
-        self.assertEqual(header.index("Cap") + len("Cap"), row.index("2/4") + len("2/4"))
+        self.assertEqual(header.index("Shr") + len("Shr"), row.index("2") + len("2"))
         self.assertEqual(header.index("Util") + len("Util"), row.index("72%") + len("72%"))
         self.assertEqual(header.index("Free") + len("Free"), row.index("92.0G") + len("92.0G"))
         self.assertEqual(header.index("|"), row.index("|"))
@@ -1823,7 +1707,7 @@ class TuiAddPreviewTests(unittest.TestCase):
                 memory_total_mb=98304,
                 utilization_percent=utilization,
             )
-            rows.append(_gpu_row_label(gpu, width, peak_shared=1, shared_limit=4))
+            rows.append(_gpu_row_label(gpu, width, peak_shared=1))
 
         separator_columns = {row.index("|") for row in rows}
         util_end_columns = {
@@ -1863,13 +1747,13 @@ class TuiAddPreviewTests(unittest.TestCase):
             utilization_percent=100,
         )
 
-        label = _gpu_label(gpu, 20, peak_shared=4, shared_limit=4)
+        label = _gpu_label(gpu, 20, peak_shared=4)
 
         self.assertEqual(len(label), 20)
         self.assertIn("144G", label)
         self.assertIn("100%", label)
 
-    def test_gpu_metric_columns_do_not_move_when_shared_capacity_changes(self):
+    def test_gpu_metric_columns_do_not_move_when_shared_count_changes(self):
         gpu = GpuSnapshot(
             index=0,
             name="Sim Pro 6000",
@@ -1879,13 +1763,11 @@ class TuiAddPreviewTests(unittest.TestCase):
             source="simulation",
         )
 
-        idle = _gpu_label(gpu, 32, peak_shared=0, shared_limit=2)
-        shared = _gpu_label(gpu, 32, peak_shared=2, shared_limit=2)
+        idle = _gpu_label(gpu, 32, peak_shared=0)
+        shared = _gpu_label(gpu, 32, peak_shared=2)
 
-        self.assertIn("0/2", idle)
-        self.assertIn("2/2", shared)
-        self.assertEqual(idle.split()[1], "0/2")
-        self.assertEqual(shared.split()[1], "2/2")
+        self.assertEqual(idle.split()[1], "0")
+        self.assertEqual(shared.split()[1], "2")
         self.assertEqual(idle.index("72%"), shared.index("72%"))
         self.assertEqual(idle.index("92.0G"), shared.index("92.0G"))
 
@@ -1899,11 +1781,11 @@ class TuiAddPreviewTests(unittest.TestCase):
             source="simulation",
         )
 
-        shared = _gpu_label(gpu, 32, peak_shared=2, shared_limit=4)
-        exclusive = _gpu_label(gpu, 32, shared_limit=4, exclusive=True)
+        shared = _gpu_label(gpu, 32, peak_shared=2)
+        exclusive = _gpu_label(gpu, 32, exclusive=True)
 
         self.assertIn("X", exclusive)
-        self.assertNotIn("of4", exclusive)
+        self.assertEqual(exclusive.split()[1], "X")
         self.assertEqual(shared.index("72%"), exclusive.index("72%"))
         self.assertEqual(shared.index("92.0G"), exclusive.index("92.0G"))
 
@@ -1920,11 +1802,10 @@ class TuiAddPreviewTests(unittest.TestCase):
             source="simulation",
         )
 
-        label = _gpu_label(gpu, 32, peak_shared=2, shared_limit=4, violations=1)
+        label = _gpu_label(gpu, 32, peak_shared=2, violations=1)
 
         self.assertIn("!1", label)
-        self.assertIn("2/4", label)
-        self.assertNotIn("of4", label)
+        self.assertEqual(label.split()[1], "2")
         self.assertIn("72%", label)
         self.assertIn("92.0G", label)
         self.assertIn("61C", label)
@@ -1941,8 +1822,8 @@ class TuiAddPreviewTests(unittest.TestCase):
             source="simulation",
         )
 
-        label = _gpu_label(gpu, 30, peak_shared=0, shared_limit=2)
-        narrower = _gpu_label(gpu, 20, peak_shared=0, shared_limit=2)
+        label = _gpu_label(gpu, 30, peak_shared=0)
+        narrower = _gpu_label(gpu, 20, peak_shared=0)
 
         self.assertIn("31.3G", label)
         self.assertIn("26C", label)
@@ -1959,8 +1840,8 @@ class TuiAddPreviewTests(unittest.TestCase):
         )
         width = _timeline_label_width(120)
 
-        plain = _gpu_row_label(gpu, width, peak_shared=1, shared_limit=2, focused=False)
-        focused = _gpu_row_label(gpu, width, peak_shared=1, shared_limit=2, focused=True)
+        plain = _gpu_row_label(gpu, width, peak_shared=1, focused=False)
+        focused = _gpu_row_label(gpu, width, peak_shared=1, focused=True)
 
         self.assertEqual(len(plain), width)
         self.assertEqual(len(focused), width)
@@ -2005,25 +1886,23 @@ class TuiAddPreviewTests(unittest.TestCase):
         )
         item.update(
             username="chenyuhan",
-            share_units=1,
             expected_memory_mb=12 * 1024,
             job={"status": "pending", "summary": "python train.py"},
         )
 
         header = _gpu_booking_header(120, 6)
-        line = _gpu_booking_line(item, 120, 4, 6, number=1)
+        line = _gpu_booking_line(item, 120, 6, number=1)
 
         self.assertTrue(header.lstrip().startswith("# ID"), header)
         self.assertEqual(header.index("ID"), line.index("e95273"))
         self.assertEqual(header.index("User"), line.index("chenyuhan"))
         self.assertEqual(header.index("Mode"), line.index("shar"))
-        self.assertEqual(header.index("Req"), line.index("1/4"))
         self.assertEqual(header.index("VRAM/GPU"), line.index("12.0G"))
         self.assertEqual(header.index("Job"), line.index("python train.py"))
         self.assertIn("30m", line)
 
         compact_header = _gpu_booking_header(80, 6)
-        compact_line = _gpu_booking_line(item, 80, 4, 6, number=1)
+        compact_line = _gpu_booking_line(item, 80, 6, number=1)
         self.assertLessEqual(len(compact_header), 79)
         self.assertLessEqual(len(compact_line), 79)
         self.assertIn("12.0G", compact_line)

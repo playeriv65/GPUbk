@@ -112,6 +112,24 @@ class BrokerLedgerStore(LedgerStore):
             raise BookingError("broker returned an invalid cancellation result")
         return result
 
+    def broker_respond_request(
+        self, actor: Actor, request_id: str, accept: bool
+    ) -> dict:
+        del actor
+        result = self._broker.call(
+            "request.respond", {"request_id": str(request_id), "accept": bool(accept)}
+        )
+        if not isinstance(result, dict):
+            raise BookingError("broker returned an invalid request result")
+        return result
+
+    def broker_cancel_request(self, actor: Actor, request_id: str) -> dict:
+        del actor
+        result = self._broker.call("request.cancel", {"request_id": str(request_id)})
+        if not isinstance(result, dict):
+            raise BookingError("broker returned an invalid request result")
+        return result
+
     def broker_admin_cancel_booking(
         self,
         reservation_id: str,
@@ -588,6 +606,37 @@ class BrokerServer:
                 reservation_id,
                 actor,
                 operation_id,
+            )
+        if operation == "request.respond":
+            _require_keys(
+                payload,
+                {"request_id", "accept"},
+                required={"request_id", "accept"},
+                label="request response payload",
+            )
+            from .share_requests import respond_to_request
+
+            return respond_to_request(
+                self.store,
+                self.config,
+                actor,
+                _string(payload.get("request_id"), "request_id"),
+                accept=_boolean(payload.get("accept"), "accept"),
+            )
+        if operation == "request.cancel":
+            _require_keys(
+                payload,
+                {"request_id"},
+                required={"request_id"},
+                label="request cancellation payload",
+            )
+            from .share_requests import cancel_request
+
+            return cancel_request(
+                self.store,
+                self.config,
+                actor,
+                _string(payload.get("request_id"), "request_id"),
             )
         if operation == "booking.admin-cancel":
             _require_keys(
@@ -1151,7 +1200,6 @@ def _booking_request_payload(request: BookingRequest) -> dict:
         "job_summary": request.job_summary,
         "job_digest_aliases": request.job_digest_aliases,
         "expected_memory_mb": request.expected_memory_mb,
-        "share_units": request.share_units,
     }
     if request.excluded_gpus is not None:
         payload["excluded_gpus"] = request.excluded_gpus
@@ -1174,8 +1222,6 @@ def _edit_request_payload(request: EditRequest) -> dict:
         "allow_queue": request.allow_queue,
         "expected_memory_mb": request.expected_memory_mb,
         "update_expected_memory": request.update_expected_memory,
-        "share_units": request.share_units,
-        "update_share_units": request.update_share_units,
     }
     if request.excluded_gpus is not None:
         payload["excluded_gpus"] = request.excluded_gpus
@@ -1204,7 +1250,6 @@ def _decode_booking_request(payload: dict, actor: Actor) -> BookingRequest:
         "job_summary",
         "job_digest_aliases",
         "expected_memory_mb",
-        "share_units",
     }
     _require_keys(
         payload,
@@ -1239,7 +1284,6 @@ def _decode_booking_request(payload: dict, actor: Actor) -> BookingRequest:
             payload.get("expected_memory_mb"),
             "expected_memory_mb",
         ),
-        share_units=_optional_integer(payload.get("share_units"), "share_units"),
         label=_optional_string(payload.get("label"), "label"),
     )
 
@@ -1259,8 +1303,6 @@ def _decode_edit_request(payload: dict, actor: Actor) -> EditRequest:
         "allow_queue",
         "expected_memory_mb",
         "update_expected_memory",
-        "share_units",
-        "update_share_units",
     }
     _require_keys(payload, allowed, required={"reservation_id"}, label="edit payload")
     start_at = payload.get("start_at")
@@ -1294,11 +1336,6 @@ def _decode_edit_request(payload: dict, actor: Actor) -> EditRequest:
             payload.get("update_expected_memory", False),
             "update_expected_memory",
         ),
-        share_units=_optional_integer(payload.get("share_units"), "share_units"),
-        update_share_units=_boolean(
-            payload.get("update_share_units", False),
-            "update_share_units",
-        ),
     )
 
 
@@ -1308,6 +1345,7 @@ def _booking_result_payload(result: BookingResult) -> dict:
         "created": result.created,
         "message": result.message,
         "queued": result.queued,
+        "request": result.request,
     }
 
 
@@ -1316,7 +1354,7 @@ def _booking_result(value: object) -> BookingResult:
         raise BookingError("broker returned an invalid booking result")
     _require_keys(
         value,
-        {"reservation", "created", "message", "queued"},
+        {"reservation", "created", "message", "queued", "request"},
         required={"reservation", "created", "message", "queued"},
         label="booking result",
     )
@@ -1328,6 +1366,9 @@ def _booking_result(value: object) -> BookingResult:
         created=_boolean(value.get("created"), "created"),
         message=_string(value.get("message"), "message"),
         queued=_boolean(value.get("queued"), "queued"),
+        request=value.get("request")
+        if isinstance(value.get("request"), dict)
+        else None,
     )
 
 

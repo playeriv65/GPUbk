@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from bk.config import Config, load_config
+from bk.config import MAX_SHARE_REQUEST_TTL_MINUTES, Config, load_config
 
 
 class ConfigTests(unittest.TestCase):
@@ -52,13 +52,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(Config(Path("/tmp/group"), dir_mode=0o2770).access_mode, "group")
         self.assertEqual(Config(Path("/tmp/all"), dir_mode=0o777).access_mode, "all")
 
-    def test_slot_field_preserves_existing_positional_constructor_order(self):
-        config = Config(Path("/tmp/bk-config-order"), 8, 4)
-
-        self.assertEqual(config.gpu_count, 8)
-        self.assertEqual(config.max_shared_users, 4)
-        self.assertEqual(config.slot_minutes, 5)
-
     def test_generic_default_uses_xdg_data_home_not_lab_specific_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             with (
@@ -88,7 +81,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.timeline_hours, 2)
             self.assertTrue(config.worker_live_guard)
             self.assertEqual(config.worker_max_parallel, 64)
-            self.assertEqual(config.effective_worker_max_parallel, 2)
+            self.assertEqual(config.effective_worker_max_parallel, 1)
             self.assertEqual(config.worker_termination_grace_seconds, 5.0)
             self.assertEqual(config.job_log_retention_days, 30)
             self.assertEqual(config.job_log_max_mb, 64)
@@ -368,7 +361,6 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.dir_mode, 0o2770)
             self.assertEqual(config.slot_minutes, 10)
             self.assertEqual(config.slot_seconds, 600)
-            self.assertTrue(config.require_shared_memory)
             self.assertEqual(config.ledger_retention_days, 45)
             self.assertEqual(config.usage_minute_retention_days, 30)
             self.assertEqual(config.usage_five_minute_retention_days, 365)
@@ -377,7 +369,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.usage_daily_retention_days, 0)
             self.assertEqual(config.usage_event_retention_days, 365)
             self.assertEqual(config.worker_max_parallel, 12)
-            self.assertEqual(config.effective_worker_max_parallel, 12)
+            self.assertEqual(config.effective_worker_max_parallel, 8)
             self.assertEqual(config.worker_termination_grace_seconds, 7.5)
             self.assertFalse(config.worker_live_guard)
             self.assertEqual(config.monitor_interval_seconds, 5.0)
@@ -644,25 +636,23 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.job_log_max_mb, 8)
             self.assertEqual(config.job_log_total_max_mb, 512)
             self.assertEqual(config.worker_max_parallel, 3)
-            self.assertEqual(config.effective_worker_max_parallel, 2)
+            self.assertEqual(config.effective_worker_max_parallel, 1)
             self.assertEqual(config.worker_termination_grace_seconds, 2.5)
             self.assertEqual(config.worker_recovery_grace_seconds, 0.25)
 
-    def test_worker_parallel_limit_is_bounded_by_config_and_shared_topology(self):
+    def test_worker_parallel_limit_is_bounded_by_config_and_gpu_count(self):
         topology_limited = Config(
             Path("/tmp/bk-worker-topology-limit"),
             gpu_count=2,
-            max_shared_users=4,
             worker_max_parallel=64,
         )
         configured_limited = Config(
             Path("/tmp/bk-worker-config-limit"),
             gpu_count=8,
-            max_shared_users=4,
             worker_max_parallel=3,
         )
 
-        self.assertEqual(topology_limited.effective_worker_max_parallel, 8)
+        self.assertEqual(topology_limited.effective_worker_max_parallel, 2)
         self.assertEqual(configured_limited.effective_worker_max_parallel, 3)
 
         for invalid in (False, 0, 4097):
@@ -838,23 +828,70 @@ class ConfigTests(unittest.TestCase):
         config = Config(
             Path("/tmp/gpubk-disabled-worker-capacity"),
             gpu_count=4,
-            max_shared_users=2,
             worker_max_parallel=64,
             disabled_gpus=(1, 3),
         )
 
-        self.assertEqual(config.effective_worker_max_parallel, 4)
+        self.assertEqual(config.effective_worker_max_parallel, 2)
+
+    def test_obsolete_share_slot_keys_are_ignored_with_a_warning(self):
+        for key, value in (("max_shared_users", 4), ("require_shared_memory", True)):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "config.json"
+                path.write_text(
+                    json.dumps({"gpu_count": 2, key: value}), encoding="utf-8"
+                )
+                path.chmod(0o600)
+
+                with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
+                    with self.assertWarnsRegex(UserWarning, key):
+                        config = load_config()
+
+                self.assertEqual(config.gpu_count, 2)
+                self.assertFalse(hasattr(config, key))
+                self.assertEqual(config.share_request_ttl_minutes, 30)
+
+    def test_share_request_ttl_minutes_loads_from_file_and_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
+                self.assertEqual(load_config().share_request_ttl_minutes, 30)
+                path.write_text(
+                    json.dumps({"share_request_ttl_minutes": 45}), encoding="utf-8"
+                )
+                path.chmod(0o600)
+                self.assertEqual(load_config().share_request_ttl_minutes, 45)
+            with mock.patch.dict(
+                "os.environ",
+                {"BK_DATA_DIR": tmp, "BK_SHARE_REQUEST_TTL_MINUTES": "90"},
+                clear=True,
+            ):
+                self.assertEqual(load_config().share_request_ttl_minutes, 90)
+
+    def test_share_request_ttl_minutes_is_bounded(self):
+        for value in (0, MAX_SHARE_REQUEST_TTL_MINUTES + 1):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "config.json"
+                path.write_text(
+                    json.dumps({"share_request_ttl_minutes": value}), encoding="utf-8"
+                )
+                path.chmod(0o600)
+                with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
+                    with self.assertRaisesRegex(ValueError, "share_request_ttl_minutes"):
+                        load_config()
+        load_ok = Config(Path("/tmp/ttl"), share_request_ttl_minutes=MAX_SHARE_REQUEST_TTL_MINUTES)
+        self.assertEqual(load_ok.share_request_ttl_minutes, MAX_SHARE_REQUEST_TTL_MINUTES)
 
     def test_unknown_config_key_is_rejected_with_typo_hint(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
-            path.write_text(json.dumps({"max_share_users": 4}), encoding="utf-8")
+            path.write_text(json.dumps({"slot_minute": 4}), encoding="utf-8")
             path.chmod(0o600)
 
             with mock.patch.dict("os.environ", {"BK_DATA_DIR": tmp}, clear=True):
                 with self.assertRaisesRegex(
                     ValueError,
-                    "unknown config key 'max_share_users'.*max_shared_users",
+                    "unknown config key 'slot_minute'.*slot_minutes",
                 ):
                     load_config()
 

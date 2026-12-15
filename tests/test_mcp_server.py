@@ -24,7 +24,6 @@ class McpBackendTests(unittest.TestCase):
         self.config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             booking_horizon_days=3650,
             job_log_dir=Path(self.tmp.name) / "private-jobs",
         )
@@ -58,7 +57,6 @@ class McpBackendTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=2,
             slot_minutes=10,
             job_log_dir=Path(self.tmp.name) / "private-jobs",
         )
@@ -118,17 +116,35 @@ class McpBackendTests(unittest.TestCase):
         self.assertEqual(queued["status"], "queued")
         self.assertEqual(len(self.store.load()["reservations"]), 2)
 
-    def test_weighted_share_is_available_to_mcp_clients(self):
-        first = self.backend.book(1, "30m", "mcp-weighted-1", gpus=[0], share=2)
-        second = self.backend.book(1, "30m", "mcp-weighted-2", gpus=[0], queue=True)
-
-        self.assertEqual(first["reservation"]["share_units_per_gpu"], 2)
-        self.assertEqual(first["reservation"]["share_capacity_units_per_gpu"], 2)
-        self.assertNotIn("share_fraction_per_gpu", first["reservation"])
-        self.assertEqual(second["status"], "queued")
-        self.assertNotEqual(
-            first["reservation"]["start_at"], second["reservation"]["start_at"]
+    def test_shared_booking_over_an_exclusive_reservation_is_a_listed_request(self):
+        owner = Actor(os.getuid() + 1, "bob")
+        add_booking(
+            self.store,
+            self.config,
+            BookingRequest(
+                actor=owner,
+                count=2,
+                duration_seconds=30 * 60,
+                start_at=datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc),
+                mode="exclusive",
+            ),
         )
+
+        result = self.backend.book(
+            1,
+            "30m",
+            "mcp-share-request",
+            mode="shared",
+            gpus=[0],
+            start="2030-01-01T12:00:00Z",
+        )
+        listing = self.backend.list_share_requests()
+
+        self.assertEqual(result["status"], "pending_request")
+        self.assertEqual(result["request"]["status"], "pending")
+        self.assertEqual(len(listing["outgoing"]), 1)
+        cancelled = self.backend.cancel_share_request(result["request"]["id"])
+        self.assertEqual(cancelled["request"]["status"], "cancelled")
 
     def test_edit_requires_operation_id_and_retries_are_idempotent(self):
         created = self.backend.book(

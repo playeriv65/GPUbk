@@ -7,6 +7,7 @@ import math
 import os
 import shlex
 import stat
+import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,7 +30,7 @@ CONFIG_VERSION = 1
 SYSTEM_CONFIG_FILE = Path("/etc/gpubk/config.json")
 CONFIG_UPDATE_JOURNAL_NAME = "config-update.json"
 MAX_GPU_COUNT = 1024
-MAX_SHARED_UNITS = 10_000
+MAX_SHARE_REQUEST_TTL_MINUTES = 7 * 24 * 60
 MAX_QUEUE_SEARCH_HOURS = 10 * 365 * 24
 MAX_BOOKING_HORIZON_DAYS = 10 * 365
 MAX_BOOKING_DURATION_HOURS = 10 * 365 * 24
@@ -65,7 +66,7 @@ MAX_UID = 2**32 - 2
 CONFIG_ENV_MAP = {
     "gpu_count": "BK_GPU_COUNT",
     "slot_minutes": "BK_SLOT_MINUTES",
-    "max_shared_users": "BK_MAX_SHARED_USERS",
+    "share_request_ttl_minutes": "BK_SHARE_REQUEST_TTL_MINUTES",
     "queue_search_hours": "BK_QUEUE_SEARCH_HOURS",
     "booking_horizon_days": "BK_BOOKING_HORIZON_DAYS",
     "max_booking_duration_hours": "BK_MAX_BOOKING_DURATION_HOURS",
@@ -81,7 +82,6 @@ CONFIG_ENV_MAP = {
     "lock_timeout_seconds": "BK_LOCK_TIMEOUT_SECONDS",
     "backup_keep": "BK_BACKUP_KEEP",
     "timeline_hours": "BK_TIMELINE_HOURS",
-    "require_shared_memory": "BK_REQUIRE_SHARED_MEMORY",
     "shared_memory_reserve_mb": "BK_SHARED_MEMORY_RESERVE_MB",
     "job_log_retention_days": "BK_JOB_LOG_RETENTION_DAYS",
     "job_log_max_mb": "BK_JOB_LOG_MAX_MB",
@@ -116,9 +116,21 @@ REMOVED_CONFIG_KEYS = {
     ),
 }
 
+# Keys of the removed share-slot model. Installed configurations still carry
+# them, so they are accepted, ignored, and reported with a warning.
+IGNORED_CONFIG_KEYS = {
+    "max_shared_users": (
+        "sharing has no slot limit; shared reservations are peers on a GPU"
+    ),
+    "require_shared_memory": (
+        "shared reservations no longer reserve a slot-sized memory share"
+    ),
+}
+
 CONFIG_FILE_KEYS = frozenset(
     {
         "config_version",
+        *IGNORED_CONFIG_KEYS,
         "data_dir",
         *CONFIG_ENV_MAP,
         "job_log_dir",
@@ -163,7 +175,7 @@ class GpuAccessRoots:
 class Config:
     data_dir: Path
     gpu_count: int = 1
-    max_shared_users: int = 2
+    share_request_ttl_minutes: int = 30
     queue_search_hours: int = 168
     booking_horizon_days: int = 30
     max_booking_duration_hours: int = 30 * 24
@@ -179,7 +191,6 @@ class Config:
     lock_timeout_seconds: float = 10.0
     backup_keep: int = 10
     timeline_hours: int = 2
-    require_shared_memory: bool = False
     shared_memory_reserve_mb: int = 512
     job_log_dir: Optional[Path] = None
     job_log_retention_days: int = 30
@@ -378,8 +389,7 @@ class Config:
 
     @property
     def effective_worker_max_parallel(self) -> int:
-        scheduling_capacity = len(self.enabled_gpus) * self.max_shared_users
-        return max(1, min(self.worker_max_parallel, scheduling_capacity))
+        return max(1, min(self.worker_max_parallel, len(self.enabled_gpus)))
 
     @property
     def enabled_gpus(self) -> Tuple[int, ...]:
@@ -752,11 +762,19 @@ def _validate_config_document(raw: Dict[str, Any], path: Path) -> None:
     for key, advice in REMOVED_CONFIG_KEYS.items():
         if key in raw:
             raise ValueError(f"{path}: {key} was removed; delete it from the configuration. {advice}")
+    for key, advice in IGNORED_CONFIG_KEYS.items():
+        if key in raw:
+            warnings.warn(
+                f"{path}: {key} is ignored and can be deleted; {advice}",
+                stacklevel=2,
+            )
     unknown = sorted(set(raw) - CONFIG_FILE_KEYS)
     if not unknown:
         return
     key = unknown[0]
-    suggestion = difflib.get_close_matches(key, CONFIG_FILE_KEYS, n=1, cutoff=0.65)
+    suggestion = difflib.get_close_matches(
+        key, CONFIG_FILE_KEYS - IGNORED_CONFIG_KEYS.keys(), n=1, cutoff=0.65
+    )
     hint = f"; did you mean {suggestion[0]!r}?" if suggestion else ""
     raise ValueError(f"{path}: unknown config key {key!r}{hint}")
 
@@ -982,8 +1000,11 @@ def load_config(
         slot_minutes=validate_slot_minutes(
             raw.get("slot_minutes", DEFAULT_SLOT_MINUTES)
         ),
-        max_shared_users=_int_value(
-            raw, "max_shared_users", 2, maximum=MAX_SHARED_UNITS
+        share_request_ttl_minutes=_int_value(
+            raw,
+            "share_request_ttl_minutes",
+            30,
+            maximum=MAX_SHARE_REQUEST_TTL_MINUTES,
         ),
         queue_search_hours=_int_value(
             raw, "queue_search_hours", 168, maximum=MAX_QUEUE_SEARCH_HOURS
@@ -1033,7 +1054,6 @@ def load_config(
         ),
         backup_keep=_int_value(raw, "backup_keep", 10, maximum=MAX_BACKUP_KEEP),
         timeline_hours=_int_value(raw, "timeline_hours", 2, maximum=MAX_TIMELINE_HOURS),
-        require_shared_memory=_bool_value(raw, "require_shared_memory", False),
         shared_memory_reserve_mb=_nonnegative_int_value(
             raw, "shared_memory_reserve_mb", 512, maximum=MAX_MEMORY_MB
         ),

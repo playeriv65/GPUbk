@@ -2015,7 +2015,7 @@ class ClusterTests(unittest.TestCase):
         ):
             self.assertEqual(
                 run_cluster_cli(
-                    ["book", "1", "30m", "5g", "--mem", "6g", "--share", "2"]
+                    ["book", "1", "30m", "5g", "--mem", "6g"]
                 ),
                 0,
             )
@@ -2025,7 +2025,6 @@ class ClusterTests(unittest.TestCase):
             self.assertEqual(command.count("--mem"), 1)
             self.assertEqual(command[command.index("--mem") + 1], "6g")
             self.assertNotIn("5g", command)
-            self.assertEqual(command[command.index("--share") + 1], "2")
 
     def test_idempotent_write_probes_operation_after_timeout(self):
         node = ClusterNode("gpu-a", "a" * 20, "ssh", "a", "/usr/bin/bk", 0, 8)
@@ -2444,7 +2443,7 @@ class ClusterTests(unittest.TestCase):
         self.assertEqual(payload["schema_version"], CLUSTER_SCHEMA_VERSION)
         self.assertEqual(payload["nodes"][0]["node_id"], node.node_id)
 
-    def test_status_human_table_shows_owner_slots_and_expected_vram(self):
+    def test_status_human_table_shows_owner_and_expected_vram(self):
         node = ClusterNode("gpu-a", "a" * 20, "ssh", "gpu-a", "/usr/bin/bk", 0, 8)
         config = ClusterConfig(Path("/cluster.json"), (node,))
         reply = NodeReply(
@@ -2460,8 +2459,6 @@ class ClusterTests(unittest.TestCase):
                         "username": "user",
                         "mine": True,
                         "mode": "shared",
-                        "share_units_per_gpu": 3,
-                        "share_capacity_units_per_gpu": 4,
                         "expected_memory_mb_per_gpu": 12288,
                         "gpus": [0],
                         "start_at": "2030-01-01T00:00:00Z",
@@ -2480,10 +2477,8 @@ class ClusterTests(unittest.TestCase):
             self.assertEqual(run_cluster_cli(["status"]), 0)
         rendered = output.getvalue()
         self.assertIn("Own", rendered)
-        self.assertIn("Req", rendered)
         self.assertIn("VRAM", rendered)
         self.assertIn("gpu-a/12345678", rendered)
-        self.assertIn("3/4", rendered)
         self.assertIn("12G", rendered)
 
 

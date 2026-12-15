@@ -30,7 +30,6 @@ class TutorialTests(unittest.TestCase):
             data_dir=root / "data",
             gpu_count=8,
             slot_minutes=5,
-            max_shared_users=4,
         )
 
     def test_noninteractive_tutorial_is_complete_plain_and_read_only(self):
@@ -53,11 +52,10 @@ class TutorialTests(unittest.TestCase):
             self.assertNotIn("\x1b[", text)
             self.assertFalse((root / "data").exists())
 
-    def test_tutorial_examples_follow_server_gpu_and_share_limits(self):
+    def test_tutorial_examples_follow_server_gpu_count(self):
         config = Config(
             data_dir=Path("/tmp/gpubk-tutorial-policy"),
             gpu_count=1,
-            max_shared_users=3,
         )
         text = "\n".join(
             command
@@ -67,11 +65,9 @@ class TutorialTests(unittest.TestCase):
 
         self.assertIn("bk 1 1h30m --mem 12g", text)
         self.assertIn("bk slots 1 1h", text)
-        self.assertIn("bk 1 1h --share 2", text)
         self.assertIn("bk 1 1h --gpu 0", text)
         self.assertNotIn("bk 2 ", text)
-        self.assertNotRegex(text, r"--share\s+\S*/\S*")
-        self.assertNotRegex(text, r"--share\s+\S*%")
+        self.assertNotIn("--share", text)
 
     def test_interactive_tutorial_recovers_input_and_can_open_tui_tour(self):
         with tempfile.TemporaryDirectory() as tmp:

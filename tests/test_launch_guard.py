@@ -16,7 +16,6 @@ class JobLaunchGuardTests(unittest.TestCase):
         self.config = Config(
             data_dir=Path("unused"),
             gpu_count=1,
-            max_shared_users=2,
             shared_memory_reserve_mb=512,
             gpu_access_roots=EMPTY_ACCESS_ROOTS,
         )
@@ -26,7 +25,6 @@ class JobLaunchGuardTests(unittest.TestCase):
         uid=1001,
         mode=MODE_SHARED,
         expected_memory_mb=None,
-        share_units=None,
     ):
         item = {
             "id": f"booking-{uid}",
@@ -40,8 +38,6 @@ class JobLaunchGuardTests(unittest.TestCase):
         }
         if expected_memory_mb is not None:
             item["expected_memory_mb"] = expected_memory_mb
-        if share_units is not None:
-            item["share_units"] = share_units
         return item
 
     def gpu(
@@ -164,26 +160,6 @@ class JobLaunchGuardTests(unittest.TestCase):
 
         self.assertFalse(decision.ready)
         self.assertIn("stable identifier is unavailable", decision.reason)
-
-    def test_omitted_memory_uses_weighted_share_at_launch_time(self):
-        config = Config(
-            data_dir=Path("unused"),
-            gpu_count=1,
-            max_shared_users=4,
-            shared_memory_reserve_mb=0,
-        )
-        target = self.reservation(share_units=3)
-
-        decision = assess_job_launch(
-            config,
-            target,
-            [self.gpu(used=7000)],
-            [target],
-            at=self.now,
-        )
-
-        self.assertFalse(decision.ready)
-        self.assertIn("18000MiB is required", decision.reason)
 
     def test_ready_decision_carries_the_exact_checked_gpu_identifier(self):
         target = self.reservation(expected_memory_mb=4096)

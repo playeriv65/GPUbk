@@ -54,7 +54,6 @@ class CliTests(unittest.TestCase):
         env["PYTHONPATH"] = str(ROOT / "src")
         env["BK_DATA_DIR"] = str(data_dir)
         env["BK_GPU_COUNT"] = "1"
-        env["BK_MAX_SHARED_USERS"] = "2"
         env["BK_BOOKING_HORIZON_DAYS"] = "3650"
         env["BK_GPU_SIM_FILE"] = str(Path(data_dir) / "missing-gpu-simulation.json")
         if extra_env:
@@ -74,7 +73,6 @@ class CliTests(unittest.TestCase):
         env["PYTHONPATH"] = str(ROOT / "src")
         env["BK_DATA_DIR"] = str(data_dir)
         env["BK_GPU_COUNT"] = "2"
-        env["BK_MAX_SHARED_USERS"] = "2"
         env["BK_BOOKING_HORIZON_DAYS"] = "3650"
         env["BK_GPU_SIM_FILE"] = str(Path(data_dir) / "missing-gpu-simulation.json")
         if extra_env:
@@ -270,8 +268,7 @@ class CliTests(unittest.TestCase):
                     "BK_MONITOR_ROLLUP_SECONDS": "300",
                     "BK_TUI_REFRESH_SECONDS": "2.5",
                     "BK_GPU_COUNT": "8",
-                    "BK_MAX_SHARED_USERS": "4",
-                    "BK_WORKER_MAX_PARALLEL": "20",
+                        "BK_WORKER_MAX_PARALLEL": "20",
                     "BK_WORKER_TERMINATION_GRACE_SECONDS": "7.5",
                     "BK_ALLOCATOR_COMMAND": "allocator --token secret-value",
                 },
@@ -288,7 +285,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(payload["effective"]["tui_refresh_seconds"], 2.5)
             self.assertEqual(payload["effective"]["access_mode"], "private")
             self.assertEqual(payload["effective"]["worker_max_parallel"], 20)
-            self.assertEqual(payload["effective"]["worker_effective_max_parallel"], 20)
+            self.assertEqual(payload["effective"]["worker_effective_max_parallel"], 8)
             self.assertEqual(
                 payload["effective"]["worker_termination_grace_seconds"],
                 7.5,
@@ -329,7 +326,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             created = self.run_bk(["1", "30m", "-q"], data_dir)
-            mismatch_env = {"BK_MAX_SHARED_USERS": "3"}
+            mismatch_env = {"BK_SLOT_MINUTES": "10"}
 
             worker = self.run_bk(["worker", "--once"], data_dir, mismatch_env)
             monitor = self.run_bk(["monitor", "--once"], data_dir, mismatch_env)
@@ -386,10 +383,10 @@ class CliTests(unittest.TestCase):
             ledger = json.loads((Path(tmp) / "ledger.json").read_text(encoding="utf-8"))
             self.assertEqual(ledger["reservations"][0]["mode"], "exclusive")
 
-    def test_share_or_shared_mode_opts_into_shared_booking(self):
+    def test_shared_mode_opts_into_shared_booking(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = {"BK_GPU_COUNT": "2"}
-            by_share = self.run_bk(["1", "30m", "--gpu", "0", "--share", "1"], Path(tmp), env)
+            by_share = self.run_bk(["1", "30m", "--gpu", "0", "--mode", "s"], Path(tmp), env)
             by_mode = self.run_bk(["1", "30m", "--gpu", "1", "--mode", "shared"], Path(tmp), env)
             self.assertEqual(by_share.returncode, 0, by_share.stderr)
             self.assertEqual(by_mode.returncode, 0, by_mode.stderr)
@@ -414,7 +411,6 @@ class CliTests(unittest.TestCase):
             environment = {
                 "BK_DATA_DIR": str(data_dir),
                 "BK_GPU_COUNT": "1",
-                "BK_MAX_SHARED_USERS": "2",
                 "BK_GPU_SIM_FILE": str(data_dir / "missing-simulation.json"),
             }
 
@@ -641,7 +637,6 @@ class CliTests(unittest.TestCase):
                     "hwo",    # invalid start
                     "now",
                     "",       # automatic GPUs
-                    "",       # default shared slot request
                     "",       # automatic VRAM estimate
                     "",       # no command
                     "",       # confirm
@@ -677,69 +672,6 @@ class CliTests(unittest.TestCase):
             end = datetime.fromisoformat(reservation["end_at"].replace("Z", "+00:00"))
             self.assertIn(end - start, {timedelta(minutes=30), timedelta(minutes=35)})
 
-    def test_guided_add_accepts_auto_memory_as_a_share_weighted_budget(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp)
-            simulation = data_dir / "gpus.json"
-            simulation.write_text(
-                json.dumps(
-                    {
-                        "gpus": [
-                            {"index": 0, "name": "sim", "memory_total_mb": 40960},
-                            {"index": 1, "name": "sim", "memory_total_mb": 40960},
-                        ]
-                    }
-                ),
-                encoding="utf-8",
-            )
-            user_input = "\n".join(
-                [
-                    "s",     # shared
-                    "1",
-                    "30m",
-                    "now",
-                    "",      # automatic GPUs
-                    "",      # one shared slot
-                    "",      # automatic share-weighted VRAM
-                    "",      # no command
-                    "",      # confirm
-                    "",
-                ]
-            )
-
-            result = self.run_bk_with_input(
-                ["add"],
-                data_dir,
-                user_input,
-                {
-                    "BK_REQUIRE_SHARED_MEMORY": "1",
-                    "BK_GPU_SIM_FILE": str(simulation),
-                },
-            )
-
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotIn("Invalid input", result.stdout)
-            self.assertIn("expected VRAM/GPU=auto (~", result.stdout)
-            self.assertEqual(result.stdout.count("Review"), 1)
-            ledger = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))
-            self.assertGreater(ledger["reservations"][0]["expected_memory_mb"], 0)
-
-    def test_strict_auto_memory_fails_closed_without_capacity_telemetry(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp)
-            automatic = self.run_bk(
-                ["s", "1", "30m"], data_dir, {"BK_REQUIRE_SHARED_MEMORY": "1"}
-            )
-            explicit = self.run_bk(
-                ["1", "30m", "5g"],
-                data_dir,
-                {"BK_REQUIRE_SHARED_MEMORY": "1"},
-            )
-
-            self.assertEqual(automatic.returncode, 2)
-            self.assertIn("requires GPU memory telemetry", automatic.stderr)
-            self.assertEqual(explicit.returncode, 0, explicit.stderr)
-
     def test_guided_add_can_go_back_and_cancel_without_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
             user_input = "\n".join(["", "", "1", "back", "2", "cancel", ""])
@@ -757,35 +689,6 @@ class CliTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("cancelled", result.stdout)
-
-    def test_guided_add_reports_max_used_and_requested_shared_slots(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp)
-            start = iso(ceil_5m(datetime.now(timezone.utc) + timedelta(days=1)))
-            existing = self.run_bk(
-                ["s", "1", "30m", "--gpu", "0", "--start", start],
-                data_dir,
-            )
-            user_input = "\n".join(
-                [
-                    "s",      # shared
-                    "1",      # one GPU
-                    "30m",
-                    start,
-                    "0",      # exact GPU
-                    "cancel", # stop at the slot prompt
-                    "",
-                ]
-            )
-
-            guided = self.run_bk_with_input(["add"], data_dir, user_input)
-
-            self.assertEqual(existing.returncode, 0, existing.stderr)
-            self.assertEqual(guided.returncode, 0, guided.stderr)
-            self.assertIn("max 2; used G0=1; request 1-2", guided.stdout)
-            self.assertIn("cancelled", guided.stdout)
-            ledger = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))
-            self.assertEqual(len(ledger["reservations"]), 1)
 
     def test_exclusive_command_uses_exclusive_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -887,48 +790,6 @@ class CliTests(unittest.TestCase):
             self.assertEqual(queued.returncode, 0, queued.stderr)
             self.assertTrue(json.loads(queued.stdout)["available"])
 
-    def test_implicit_now_shared_request_overlaps_until_record_capacity_then_queues(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp)
-            now = ceil_5m(datetime.now(timezone.utc).replace(microsecond=0))
-            existing_end = now + timedelta(hours=1)
-            data_dir.mkdir(parents=True, exist_ok=True)
-            ledger_path = data_dir / "ledger.json"
-            ledger_path.write_text(
-                json.dumps(
-                    {
-                        "version": 1,
-                        "reservations": [
-                            {
-                                "id": "existing",
-                                "op_id": "existing-op",
-                                "uid": os.getuid(),
-                                "username": "current",
-                                "gpus": [0],
-                                "mode": "shared",
-                                "start_at": iso(now - timedelta(minutes=1)),
-                                "end_at": iso(existing_end),
-                                "status": "active",
-                                "created_at": iso(now - timedelta(minutes=1)),
-                                "updated_at": iso(now - timedelta(minutes=1)),
-                            }
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            ledger_path.chmod(0o600)
-
-            first = self.run_bk(["s", "1", "30m", "--gpu", "0"], data_dir)
-            self.assertEqual(first.returncode, 0, first.stderr)
-            self.assertIn("created:", first.stdout)
-            second = self.run_bk(["s", "1", "30m", "--gpu", "0", "--queue"], data_dir)
-            self.assertEqual(second.returncode, 0, second.stderr)
-            self.assertIn("queued:", second.stdout)
-            ledger = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))
-            self.assertEqual(len(ledger["reservations"]), 3)
-            self.assertEqual(ledger["reservations"][2]["start_at"], ledger["reservations"][1]["end_at"])
-
     def test_explicit_start_conflict_fails_and_keeps_ledger_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
@@ -941,54 +802,6 @@ class CliTests(unittest.TestCase):
             self.assertIn("nearest available", second.stderr)
             ledger = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))
             self.assertEqual(len(ledger["reservations"]), 1)
-
-    def test_doctor_reports_shared_capacity_violation(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp)
-            now = ceil_5m(datetime.now(timezone.utc).replace(microsecond=0))
-            data_dir.mkdir(parents=True, exist_ok=True)
-            base = {
-                "op_id": "op",
-                "uid": os.getuid(),
-                "username": "current",
-                "gpus": [0],
-                "mode": "shared",
-                "status": "active",
-                "created_at": iso(now),
-                "updated_at": iso(now),
-            }
-            left = {
-                **base,
-                "id": "left",
-                "start_at": iso(now + timedelta(hours=1)),
-                "end_at": iso(now + timedelta(hours=3)),
-            }
-            right = {
-                **base,
-                "id": "right",
-                "op_id": "op-right",
-                "start_at": iso(now + timedelta(hours=2)),
-                "end_at": iso(now + timedelta(hours=4)),
-            }
-            third = {
-                **base,
-                "id": "third",
-                "op_id": "op-third",
-                "uid": os.getuid() + 1,
-                "username": "other",
-                "start_at": iso(now + timedelta(hours=2)),
-                "end_at": iso(now + timedelta(hours=4)),
-            }
-            (data_dir / "ledger.json").write_text(json.dumps({"version": 1, "reservations": [left, right, third]}), encoding="utf-8")
-
-            result = self.run_bk(["doctor"], data_dir)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("shared-capacity", result.stdout)
-            self.assertIn("count=3", result.stdout)
-            self.assertIn("used=3 max=2", result.stdout)
-            self.assertIn("left", result.stdout)
-            self.assertIn("right", result.stdout)
-            self.assertIn("third", result.stdout)
 
     def test_log_tail_is_uid_filtered_bounded_and_machine_readable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1939,7 +1752,6 @@ class CliTests(unittest.TestCase):
                     "",      # keep start
                     "",      # keep GPUs
                     "",      # keep count
-                    "",      # keep shared slot request
                     "",      # keep memory
                     "",      # do not queue
                     "",      # confirm
@@ -1961,73 +1773,6 @@ class CliTests(unittest.TestCase):
             )
             self.assertEqual(duration, timedelta(minutes=45))
 
-    def test_integer_shared_slots_use_one_capacity_model(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp)
-            env = {"BK_MAX_SHARED_USERS": "4"}
-
-            weighted = self.run_bk(
-                ["1", "30m", "--gpu", "0", "--share", "3", "-q"],
-                data_dir,
-                env,
-            )
-            remaining = self.run_bk(["s", "1", "30m", "--gpu", "0", "-q"], data_dir, env)
-            queued = self.run_bk(["s", "1", "30m", "--gpu", "0", "-q", "--queue"], data_dir, env)
-
-            self.assertEqual(weighted.returncode, 0, weighted.stderr)
-            self.assertEqual(remaining.returncode, 0, remaining.stderr)
-            self.assertEqual(queued.returncode, 0, queued.stderr)
-            self.assertIn("share=3 slots (max 4)", weighted.stdout)
-            self.assertIn("share=1 slot (max 4)", remaining.stdout)
-            self.assertIn("queued:", queued.stdout)
-            ledger = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))
-            self.assertEqual([item["share_units"] for item in ledger["reservations"]], [3, 1, 1])
-            self.assertLess(
-                ledger["reservations"][1]["start_at"],
-                ledger["reservations"][0]["end_at"],
-            )
-            self.assertEqual(ledger["reservations"][0]["end_at"], ledger["reservations"][2]["start_at"])
-
-            payload_result = self.run_bk(
-                ["1", "30m", "--share", "3", "--json"],
-                Path(tmp) / "json",
-                env,
-            )
-            self.assertEqual(payload_result.returncode, 0, payload_result.stderr)
-            payload = json.loads(payload_result.stdout)
-            self.assertEqual(payload["reservation"]["share_units_per_gpu"], 3)
-            self.assertEqual(payload["reservation"]["share_capacity_units_per_gpu"], 4)
-            self.assertNotIn("share_fraction_per_gpu", payload["reservation"])
-
-    def test_direct_edit_can_change_shared_capacity(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp)
-            env = {"BK_MAX_SHARED_USERS": "4"}
-            created = self.run_bk(
-                ["s", "1", "30m", "--start", "2030-01-01T00:00:00Z"],
-                data_dir,
-                env,
-            )
-            edited = self.run_bk(["e", "1", "--share", "3"], data_dir, env)
-
-            self.assertEqual(created.returncode, 0, created.stderr)
-            self.assertEqual(edited.returncode, 0, edited.stderr)
-            self.assertIn("share=3 slots (max 4)", edited.stdout)
-            reservation = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))["reservations"][0]
-            self.assertEqual(reservation["share_units"], 3)
-
-    def test_slots_preserves_share_in_copyable_booking_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            result = self.run_bk(
-                ["slots", "1", "30m", "--share", "3", "--limit", "1"],
-                Path(tmp),
-                {"BK_MAX_SHARED_USERS": "4"},
-            )
-
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("share 3 slots (max 4)", result.stdout)
-            self.assertIn("--share 3", result.stdout)
-
     def test_status_is_compact_and_timeline_is_a_separate_aligned_view(self):
         with tempfile.TemporaryDirectory() as tmp:
             status = self.run_bk(["status"], Path(tmp))
@@ -2041,47 +1786,12 @@ class CliTests(unittest.TestCase):
             self.assertNotIn("Timeline |", status.stdout)
             self.assertEqual(timeline.returncode, 0, timeline.stderr)
             self.assertIn("5m/cell | 6 cells", timeline.stdout)
-            self.assertIn("M1-M9 total units, includes mine", timeline.stdout)
+            self.assertIn("M1-M9 sharing users, includes mine", timeline.stdout)
             minute_line = next(line for line in timeline.stdout.splitlines() if line.startswith("Min"))
             gpu_line = next(line for line in timeline.stdout.splitlines() if line.startswith("G0"))
             self.assertEqual(len(minute_line), len(gpu_line))
             self.assertEqual((len(minute_line[6:]) + 1) // 3, 6)
             self.assertEqual((len(gpu_line[6:]) + 1) // 3, 6)
-
-    def test_timeline_reports_total_shared_units_when_a_slice_includes_mine(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp)
-            env = {"BK_MAX_SHARED_USERS": "4"}
-            first = self.run_bk(
-                ["1", "30m", "--start", "2030-01-01T00:00:00Z", "--share", "3"],
-                data_dir,
-                env,
-            )
-            second = self.run_bk(
-                ["1", "30m", "--start", "2030-01-01T00:00:00Z", "--share", "1"],
-                data_dir,
-                env,
-            )
-            timeline = self.run_bk(
-                [
-                    "tl",
-                    "--from",
-                    "2030-01-01T00:00:00Z",
-                    "--window",
-                    "30m",
-                    "--step",
-                    "5m",
-                ],
-                data_dir,
-                env,
-            )
-
-            self.assertEqual(first.returncode, 0, first.stderr)
-            self.assertEqual(second.returncode, 0, second.stderr)
-            self.assertEqual(timeline.returncode, 0, timeline.stderr)
-            gpu_line = next(line for line in timeline.stdout.splitlines() if line.startswith("G0"))
-            self.assertIn("M4", gpu_line)
-            self.assertNotIn("M3", gpu_line)
 
     def test_timeline_keeps_retained_expired_history_but_hides_cancellations(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2275,7 +1985,7 @@ class CliTests(unittest.TestCase):
     def test_wide_status_reservation_columns_align_with_header(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            env = {"BK_GPU_COUNT": "8", "BK_MAX_SHARED_USERS": "4", "COLUMNS": "160"}
+            env = {"BK_GPU_COUNT": "8", "COLUMNS": "160"}
             created = self.run_bk(["1", "20m", "--gpu", "0", "-q"], data_dir, env)
             status = self.run_bk(["st"], data_dir, env)
 
@@ -2312,7 +2022,7 @@ class CliTests(unittest.TestCase):
     def test_repeated_pattern_can_be_saved_by_pressing_enter(self):
         suggestion = {
             "name": "s1x-5m", "observations": 3, "mode": "shared", "count": 1,
-            "duration_seconds": 300, "expected_memory_mb": None, "share_units": 1,
+            "duration_seconds": 300, "expected_memory_mb": None,
             "preferred_gpus": None, "excluded_gpus": [], "signature": "test",
         }
         output = TtyStringIO()
@@ -2557,7 +2267,7 @@ class CliTests(unittest.TestCase):
     def test_gpu_shortcut_lists_multiple_active_reservations_separately(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            env = {"BK_GPU_COUNT": "2", "BK_MAX_SHARED_USERS": "4"}
+            env = {"BK_GPU_COUNT": "2"}
             shared = self.run_bk(["s", "1", "30m", "--gpu", "0"], data_dir, env)
             exclusive = self.run_bk(["x", "1", "1h", "--gpu", "1"], data_dir, env)
             result = self.run_bk(["g"], data_dir, env)
@@ -2568,13 +2278,86 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(run_first.returncode, 0, run_first.stderr)
             self.assertIn("2 active reservations", result.stdout)
-            self.assertIn("S1/4", result.stdout)
+            self.assertIn(" S ", result.stdout)
             self.assertIn(" X ", result.stdout)
             self.assertIn("run one: bk run NUMBER -- COMMAND", result.stdout)
             self.assertIn("run all: bk run -- COMMAND", result.stdout)
             self.assertIn("earliest reservation ends", result.stdout)
             first_id = shared.stdout.split()[1]
             self.assertIn(first_id, run_first.stdout)
+
+    def book_exclusive_for_other_user(self, data_dir):
+        created = self.run_bk(["x", "1", "1h", "--gpu", "0"], data_dir)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        ledger_path = data_dir / "ledger.json"
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        ledger["reservations"][0]["uid"] = os.getuid() + 1
+        ledger["reservations"][0]["username"] = "other-user"
+        ledger_path.write_text(json.dumps(ledger), encoding="utf-8")
+
+    def test_shared_booking_over_an_exclusive_holder_files_a_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            self.book_exclusive_for_other_user(data_dir)
+
+            booked = self.run_bk(["s", "1", "30m"], data_dir)
+            listed = self.run_bk(["requests", "--json"], data_dir)
+
+            self.assertEqual(booked.returncode, 0, booked.stderr)
+            self.assertIn("pending: request", booked.stdout)
+            self.assertIn("waiting for: other-user", booked.stdout)
+            self.assertIn("bk request cancel", booked.stdout)
+            payload = json.loads(listed.stdout)
+            self.assertEqual(payload["kind"], "share_requests")
+            self.assertEqual(payload["incoming"], [])
+            self.assertEqual(len(payload["outgoing"]), 1)
+            request = payload["outgoing"][0]
+            self.assertEqual(request["kind"], "share")
+            self.assertEqual(request["status"], "pending")
+            self.assertEqual(request["waiting_on"][0]["username"], "other-user")
+            ledger = json.loads((data_dir / "ledger.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(ledger["reservations"]), 1)
+
+            cancelled = self.run_bk(["request", "cancel", request["short_id"]], data_dir)
+            self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+            self.assertIn("cancelled", cancelled.stdout)
+
+    def test_holder_sees_incoming_request_and_accept_applies_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            self.book_exclusive_for_other_user(data_dir)
+            self.assertEqual(self.run_bk(["s", "1", "30m"], data_dir).returncode, 0)
+            # Swap the two parties so this UID is the holder being asked.
+            me = os.getuid()
+            ledger_path = data_dir / "ledger.json"
+            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+            ledger["reservations"][0].update(uid=me, username="holder")
+            request = ledger["share_requests"][0]
+            request.update(requester_uid=me + 1, requester_username="other-user")
+            request["required_consenters"] = [{"uid": me, "username": "holder"}]
+            for target in request["snapshot"].values():
+                target["uid"] = me
+            ledger_path.write_text(json.dumps(ledger), encoding="utf-8")
+            short_id = request["id"][:8]
+
+            status = self.run_bk(["status"], data_dir)
+            listed = self.run_bk(["requests", "--json"], data_dir)
+            accepted = self.run_bk(["accept", short_id], data_dir)
+
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertIn(f"request {short_id}: other-user asks to share", status.stdout)
+            self.assertIn(f"bk accept {short_id}", status.stdout)
+            payload = json.loads(listed.stdout)
+            self.assertEqual(payload["outgoing"], [])
+            self.assertEqual(payload["incoming"][0]["my_response"], "pending")
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertIn("applied:", accepted.stdout)
+            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+            self.assertEqual(ledger["share_requests"][0]["status"], "accepted")
+            self.assertEqual(
+                sorted((item["uid"], item["mode"]) for item in ledger["reservations"]),
+                [(me, "shared"), (me + 1, "shared")],
+            )
 
     def test_gpu_shortcut_warns_about_another_users_exclusive_gpu(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2622,7 +2405,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             result = self.run_bk(
-                ["1", "30m", "-g", "0", "-m", "4g", "-s", "1"],
+                ["1", "30m", "-g", "0", "-m", "4g"],
                 data_dir,
             )
             help_result = self.run_bk(["1", "30m", "-h"], data_dir)
@@ -2632,7 +2415,6 @@ class CliTests(unittest.TestCase):
             self.assertEqual(help_result.returncode, 0, help_result.stderr)
             self.assertIn("-g GPU", help_result.stdout)
             self.assertIn("-m MEM", help_result.stdout)
-            self.assertIn("-s SLOTS", help_result.stdout)
 
     def test_immediate_run_stops_at_the_booking_deadline(self):
         deadline = datetime.now(timezone.utc) + timedelta(seconds=0.1)
@@ -2650,7 +2432,7 @@ class CliTests(unittest.TestCase):
     def test_booking_run_queues_a_private_command_for_the_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            blocker = self.run_bk(["1", "30m", "--share", "2"], data_dir)
+            blocker = self.run_bk(["1", "30m"], data_dir)
             result = self.run_bk(
                 ["run", "1", "30m", "--queue", "--", sys.executable, "-c", "print('later')"],
                 data_dir,
@@ -3114,8 +2896,7 @@ class CliTests(unittest.TestCase):
                 data_dir,
                 {
                     "BK_GPU_COUNT": "8",
-                    "BK_MAX_SHARED_USERS": "4",
-                    "BK_WORKER_MAX_PARALLEL": "20",
+                        "BK_WORKER_MAX_PARALLEL": "20",
                     "BK_WORKER_TERMINATION_GRACE_SECONDS": "7.5",
                 },
             )
@@ -3123,7 +2904,6 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             text = (units / "bk-worker.service").read_text(encoding="utf-8")
             self.assertIn('Environment="BK_GPU_COUNT=8"', text)
-            self.assertIn('Environment="BK_MAX_SHARED_USERS=4"', text)
             self.assertIn('Environment="BK_WORKER_MAX_PARALLEL=20"', text)
             self.assertIn(
                 'Environment="BK_WORKER_TERMINATION_GRACE_SECONDS=7.5"',
@@ -3131,7 +2911,6 @@ class CliTests(unittest.TestCase):
             )
             self.assertIn(
                 "captured config overrides: BK_BOOKING_HORIZON_DAYS, BK_GPU_COUNT, "
-                "BK_MAX_SHARED_USERS, "
                 "BK_WORKER_MAX_PARALLEL, BK_WORKER_TERMINATION_GRACE_SECONDS",
                 result.stdout,
             )
@@ -3543,7 +3322,6 @@ class CliTests(unittest.TestCase):
                     "30m",
                     "now",
                     "except 0,1",   # one concise placement choice
-                    "",             # one shared slot
                     "",             # automatic VRAM estimate
                     "",             # no command
                     "",             # confirm
@@ -3650,11 +3428,10 @@ class CliTests(unittest.TestCase):
             environment = {
                 "XDG_CONFIG_HOME": str(root / "config"),
                 "BK_GPU_COUNT": "4",
-                "BK_MAX_SHARED_USERS": "4",
             }
 
             saved = self.run_bk(
-                ["preset", "save", "train", "2", "1h", "12g", "-s", "2"],
+                ["preset", "save", "train", "2", "1h", "12g"],
                 data_dir,
                 environment,
             )
@@ -3666,7 +3443,6 @@ class CliTests(unittest.TestCase):
             self.assertIn("train", listed.stdout)
             payload = json.loads(booked.stdout)
             self.assertEqual(payload["reservation"]["gpus"], [0, 1])
-            self.assertEqual(payload["reservation"]["share_units_per_gpu"], 2)
             self.assertEqual(
                 payload["reservation"]["expected_memory_mb_per_gpu"], 12 * 1024
             )

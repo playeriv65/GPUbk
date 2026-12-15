@@ -162,7 +162,6 @@ def profile_from_reservation(reservation: dict) -> dict:
         "count": len(reservation.get("gpus", [])),
         "duration_seconds": duration,
         "expected_memory_mb": reservation.get("expected_memory_mb"),
-        "share_units": reservation.get("share_units", 1) if mode == MODE_SHARED else None,
         "preferred_gpus": None,
         "excluded_gpus": [],
     }
@@ -218,11 +217,6 @@ def validate_profile(value: object) -> dict:
     memory = value.get("expected_memory_mb")
     if memory is not None:
         memory = _positive_int(memory, "preset expected_memory_mb", maximum=16 * 1024 * 1024)
-    share = value.get("share_units")
-    if mode == MODE_SHARED:
-        share = _positive_int(share or 1, "preset share_units", maximum=10_000)
-    elif share is not None:
-        raise ValueError("exclusive presets cannot set share_units")
     preferred = _gpu_list(value.get("preferred_gpus"), "preferred_gpus", allow_none=True)
     excluded = _gpu_list(value.get("excluded_gpus"), "excluded_gpus", allow_none=False)
     if preferred is not None and len(preferred) != count:
@@ -234,7 +228,6 @@ def validate_profile(value: object) -> dict:
         "count": count,
         "duration_seconds": duration,
         "expected_memory_mb": memory,
-        "share_units": share,
         "preferred_gpus": preferred,
         "excluded_gpus": excluded,
     }

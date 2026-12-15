@@ -113,6 +113,9 @@ class McpProtocolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "get_my_gpu_usage",
                     "edit_my_gpu_booking",
                     "cancel_my_gpu_booking",
+                    "list_gpu_share_requests",
+                    "respond_to_gpu_share_request",
+                    "cancel_my_gpu_share_request",
                     "cleanup_my_job_specs",
                     "cleanup_my_job_logs",
                     "read_my_job_log",
@@ -125,6 +128,7 @@ class McpProtocolIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(by_name["list_gpu_reservations"].annotations.readOnlyHint)
             self.assertTrue(by_name["read_my_job_log"].annotations.readOnlyHint)
             self.assertTrue(by_name["get_my_gpu_usage"].annotations.readOnlyHint)
+            self.assertTrue(by_name["list_gpu_share_requests"].annotations.readOnlyHint)
             self.assertTrue(by_name["create_gpu_booking"].annotations.idempotentHint)
             self.assertFalse(by_name["create_gpu_booking"].annotations.destructiveHint)
             self.assertTrue(by_name["edit_my_gpu_booking"].annotations.idempotentHint)

@@ -90,7 +90,6 @@ class ExternalAllocatorTests(unittest.TestCase):
             start_at=self.start,
             mode=MODE_SHARED,
             expected_memory_mb=None,
-            share_units=1,
         )
 
         self.assertEqual(payload["policy"]["granularity_minutes"], 10)
@@ -114,7 +113,6 @@ class ExternalAllocatorTests(unittest.TestCase):
             start_at=self.start,
             mode=MODE_SHARED,
             expected_memory_mb=None,
-            share_units=1,
             excluded_gpus=[0],
         )
 
@@ -299,7 +297,6 @@ class ExternalAllocatorTests(unittest.TestCase):
         config = Config(
             data_dir=self.data_dir,
             gpu_count=2,
-            max_shared_users=1,
             booking_horizon_days=3650,
             allocator_command=allocator_command(
                 {"schema_version": ALLOCATOR_SCHEMA_VERSION, "gpu_order": [0, 1]}

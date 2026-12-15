@@ -106,7 +106,6 @@ class ClusterBookingIntent:
     exclude_gpu: Optional[str]
     model: Optional[str]
     memory: Optional[str]
-    share: Optional[int]
     operation_id: Optional[str]
     json_output: bool
     command_argv: Optional[tuple[str, ...]]
@@ -128,7 +127,6 @@ class ClusterBookingIntent:
             exclude_gpu=args.exclude_gpu,
             model=args.model,
             memory=args.mem or args.memory,
-            share=args.share,
             operation_id=args.op_id,
             json_output=args.json,
             command_argv=(tuple(command_argv) if command_argv is not None else None),
@@ -660,7 +658,7 @@ def _cluster_status(config: ClusterConfig, *, json_output: bool = False) -> int:
             for _node_name, reservation in reservations
         )
         print(
-            f"{'ID':<25} {'Own':<3} {'Identity':<16} {'Mode':<6} {'Req':>5} "
+            f"{'ID':<25} {'Own':<3} {'Identity':<16} {'Mode':<6} "
             f"{'VRAM':>8} {'GPU':<10} "
             + (f"{'Job':<10} " if show_jobs else "")
             + f"{'Start':<22} {'End':<22}"
@@ -685,7 +683,6 @@ def _cluster_status(config: ClusterConfig, *, json_output: bool = False) -> int:
                 f"{('*' if reservation.get('mine') is True else '-'):<3} "
                 f"{_clip(identity, 16):<16} "
                 f"{_reservation_mode_text(reservation):<6} "
-                f"{_reservation_request_text(reservation):>5} "
                 f"{_reservation_memory_text(reservation):>8} "
                 f"{_clip(_gpu_text(reservation.get('gpus')), 10):<10} "
                 f"{job_text}"
@@ -1086,8 +1083,6 @@ def _validate_cluster_booking_intent(intent: ClusterBookingIntent) -> None:
             _parse_gpu_option(intent.exclude_gpu, "--exclude-gpu")
         if intent.memory is not None:
             parse_memory_mb(intent.memory)
-        if intent.share is not None and intent.share < 1:
-            raise ValueError("--share must be >= 1")
     except ValueError as exc:
         raise BookingError(str(exc)) from exc
 
@@ -1107,7 +1102,6 @@ def _append_cluster_booking_options(
         ("--exclude-gpu", intent.exclude_gpu),
         ("--model", intent.model),
         ("--mem", intent.memory),
-        ("--share", str(intent.share) if intent.share is not None else None),
     ):
         if value is not None:
             result += [flag, value]
@@ -1240,8 +1234,6 @@ def _recommendation_request_error(
             raise BookingError(str(exc)) from exc
         if request.get("expected_memory_mb_per_gpu") != memory:
             return "recommendation request echo has a different memory budget"
-    if intent.share is not None and request.get("share_units_per_gpu") != intent.share:
-        return "recommendation request echo has a different shared-slot request"
     return None
 
 
@@ -1683,7 +1675,6 @@ def _cluster_edit(config: ClusterConfig, args: argparse.Namespace) -> int:
                 args.count,
                 args.mode,
                 args.mem,
-                args.share,
             )
         )
         and not args.queue
@@ -1701,7 +1692,6 @@ def _cluster_edit(config: ClusterConfig, args: argparse.Namespace) -> int:
         ("--count", str(args.count) if args.count is not None else None),
         ("--mode", args.mode),
         ("--mem", args.mem),
-        ("--share", str(args.share) if args.share is not None else None),
     ):
         if value is not None:
             arguments += [flag, value]
@@ -2265,7 +2255,6 @@ def _cluster_booking_parser(prog: str) -> argparse.ArgumentParser:
     placement.add_argument("-e", "--exclude-gpu", "--exclude", dest="exclude_gpu")
     parser.add_argument("--model", metavar="TEXT", help="only GPUs whose model name contains TEXT")
     parser.add_argument("-m", "--mem")
-    parser.add_argument("-s", "--share", type=int)
     parser.add_argument("--op-id")
     parser.add_argument("-j", "--json", action="store_true")
     return parser
@@ -2377,7 +2366,6 @@ def _cluster_edit_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-m", "--mem", help="new expected memory per GPU; use - to clear"
     )
-    parser.add_argument("-s", "--share", type=int)
     parser.add_argument("--queue", action="store_true")
     parser.add_argument("-j", "--json", action="store_true")
     return parser
@@ -2548,19 +2536,6 @@ def _reservation_mode_text(reservation: dict) -> str:
     if mode == "exclusive":
         return "excl"
     return _clip(str(mode or "?"), 6)
-
-
-def _reservation_request_text(reservation: dict) -> str:
-    if reservation.get("mode") != "shared":
-        return "all"
-    units = reservation.get("share_units_per_gpu")
-    capacity = reservation.get("share_capacity_units_per_gpu")
-    if any(
-        isinstance(value, bool) or not isinstance(value, int) or value < 1
-        for value in (units, capacity)
-    ):
-        return "?/?"
-    return f"{units}/{capacity}"
 
 
 def _reservation_memory_text(reservation: dict) -> str:

@@ -364,7 +364,6 @@ class BundledSystemdTests(unittest.TestCase):
         config = Config(
             data_dir=Path("relative-data"),
             gpu_count=8,
-            max_shared_users=4,
             worker_max_parallel=20,
             worker_poll_seconds=1.0,
             worker_live_guard=False,
@@ -376,7 +375,6 @@ class BundledSystemdTests(unittest.TestCase):
             "worker",
             process_environment={
                 "BK_GPU_COUNT": "08",
-                "BK_MAX_SHARED_USERS": "4",
                 "BK_WORKER_MAX_PARALLEL": "20",
                 "BK_WORKER_POLL_SECONDS": "1.000",
                 "BK_WORKER_LIVE_GUARD": "no",
@@ -388,7 +386,6 @@ class BundledSystemdTests(unittest.TestCase):
         )
 
         self.assertEqual(environment["BK_GPU_COUNT"], "8")
-        self.assertEqual(environment["BK_MAX_SHARED_USERS"], "4")
         self.assertEqual(environment["BK_WORKER_MAX_PARALLEL"], "20")
         self.assertEqual(environment["BK_WORKER_POLL_SECONDS"], "1")
         self.assertEqual(environment["BK_WORKER_LIVE_GUARD"], "false")

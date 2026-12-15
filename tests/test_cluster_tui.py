@@ -121,8 +121,6 @@ class ClusterTuiTests(unittest.TestCase):
             "username": "user",
             "mine": True,
             "mode": "shared",
-            "share_units_per_gpu": 3,
-            "share_capacity_units_per_gpu": 4,
             "expected_memory_mb_per_gpu": 12288,
             "gpus": [0],
             "start_at": "2030-01-01T00:00:00Z",
@@ -143,7 +141,6 @@ class ClusterTuiTests(unittest.TestCase):
             selected_reservation=0,
         )
         selected = next(line for line in lines if line.startswith("> "))
-        self.assertIn("3/4", selected)
         self.assertIn("12G", selected)
         self.assertIn("lab-user", selected)
         details = _reservation_detail_lines(node, reservation, principal="lab-user")

@@ -206,8 +206,8 @@ class UsageMonitorTests(unittest.TestCase):
     def test_monitor_rejects_policy_mismatch_before_acquiring_telemetry_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            bound = Config(data_dir=data_dir, gpu_count=1, max_shared_users=2)
-            mismatch = Config(data_dir=data_dir, gpu_count=1, max_shared_users=3)
+            bound = Config(data_dir=data_dir, gpu_count=1)
+            mismatch = Config(data_dir=data_dir, gpu_count=1, slot_minutes=10)
             self.write_ledger(data_dir, [], policy_for_config(bound))
 
             with mock.patch.object(UsageAuditStore, "lock") as lock:
@@ -221,8 +221,8 @@ class UsageMonitorTests(unittest.TestCase):
     def test_monitor_validates_policy_before_maintenance_or_gpu_sampling(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            bound = Config(data_dir=data_dir, gpu_count=1, max_shared_users=2)
-            mismatch = Config(data_dir=data_dir, gpu_count=1, max_shared_users=3)
+            bound = Config(data_dir=data_dir, gpu_count=1)
+            mismatch = Config(data_dir=data_dir, gpu_count=1, slot_minutes=10)
             self.write_ledger(data_dir, [], policy_for_config(bound))
             audit_store = mock.Mock(spec=UsageAuditStore)
             audit_store.load_state.return_value = {}

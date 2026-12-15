@@ -35,10 +35,9 @@ from .scheduler import (
     find_earliest_slot,
     find_nearest_slot,
     list_active,
-    shared_capacity_units_for_gpu,
+    shared_record_count_for_gpu,
 )
 from .service import public_reservation, submit_cancellation
-from .sharing import parse_share_units, reservation_share_units, share_text
 from .storage import LedgerStore
 from .terminal import pad_display_text, wrap_display_text
 from .timeparse import format_local, format_local_range, parse_iso, parse_memory_mb, utc_now
@@ -131,7 +130,6 @@ HELP_PAGES: Tuple[Tuple[str, Tuple[Tuple[str, str], ...]], ...] = (
             ("v", "Cycle the reliable adjustment speed: 1x, 6x, or 24x"),
             ("r", "Refresh now; auto-refresh uses configured interval"),
             ("c", "Toggle the dark or light color theme"),
-            ("z", "Toggle capacity-sliced or solid-first shared bars"),
             ("", "FOCUS AND ACTIONS"),
             ("Up / Down", "Move through reservations or GPU rows"),
             ("Tab", "Switch between reservation and GPU focus"),
@@ -159,7 +157,6 @@ HELP_PAGES: Tuple[Tuple[str, Tuple[Tuple[str, str], ...]], ...] = (
             ("Shift", "Larger step for movement, duration, and zoom"),
             ("v", "Cycle 1x, 6x, or 24x when Shift is not reported"),
             ("s / x", "Choose shared or exclusive mode"),
-            ("u", "Set the integer shared slots requested per GPU"),
             ("m", "Set expected VRAM per GPU, such as 12g"),
             ("t", "Cycle the GPU model filter used by automatic search"),
             ("r", "Reset Add defaults or restore original Edit values"),
@@ -174,9 +171,8 @@ HELP_PAGES: Tuple[Tuple[str, Tuple[Tuple[str, str], ...]], ...] = (
             ("History", "Dimmed cells left of NOW show reservation history"),
             ("Date", "Date and weekday are repeated at every midnight"),
             ("Colors", "Each booking keeps one timeline and table color"),
-            ("Shared", "GPU labels show used/max slots, such as 3/4"),
+            ("Shared", "GPU label: X exclusive, else sharer count"),
             ("OFF", "Disabled by admin; status and history stay visible"),
-            ("z", "Solid bars until overlap; capacity slices otherwise"),
             ("GPU focus", "Tab to expand share lanes and live processes"),
             ("user", "Process owner verified from the host UID"),
             ("user*", "Container owner inferred from one reservation"),
@@ -196,7 +192,6 @@ HELP_PAGES: Tuple[Tuple[str, Tuple[Tuple[str, str], ...]], ...] = (
             ("bk tutorial", "Replay the safe CLI walkthrough anytime"),
             ("bk 2 1h", "Book two GPUs at the best available time"),
             ("bk s 1 1h -m 12g", "Book shared capacity with expected VRAM"),
-            ("bk 1 1h --share 2", "Request two integer shared slots per GPU"),
             ("bk x 1 1h", "Book one GPU exclusively (the default)"),
             ("bk tui", "Open this timeline"),
             ("i", "Show the administrator account and contact"),
@@ -217,7 +212,6 @@ class TuiState:
     selected: int = -1
     focus: str = FOCUS_RESERVATIONS
     selected_gpu: int = 0
-    timeline_style: str = "capacity"
     message: str = ""
     error: bool = False
     add_mode: bool = False
@@ -233,7 +227,6 @@ class TuiState:
     add_booking_mode: str = MODE_SHARED
     add_expected_memory_mb: Optional[int] = None
     add_model_filter: str = ""
-    add_share_units: int = 1
     gpu_memory_capacity_mb: dict[int, int] = field(default_factory=dict)
     gpu_memory_free_mb: dict[int, int] = field(default_factory=dict)
     timeline_columns: int = DEFAULT_TIMELINE_COLUMNS
@@ -272,8 +265,6 @@ class AddPreview:
     valid: bool
     reason: str = ""
     blink: bool = False
-    share_units: int = 1
-    share_capacity: int = 1
 
 
 def run_tui(
@@ -417,13 +408,6 @@ def _handle_key(stdscr, key: int, config: Config, store: LedgerStore, state: Tui
         next_theme = "light" if ACTIVE_TUI_THEME == "dark" else "dark"
         _apply_tui_theme(next_theme)
         state.message = f"theme: {ACTIVE_TUI_THEME} (set BK_TUI_THEME to make it persistent)"
-        state.error = False
-        return
-    if key in (ord("z"), ord("Z")):
-        state.timeline_style = (
-            "solid" if state.timeline_style == "capacity" else "capacity"
-        )
-        state.message = f"shared timeline style: {state.timeline_style}"
         state.error = False
         return
     if key in (ord("v"), ord("V")):
@@ -763,12 +747,10 @@ def _draw(stdscr, config: Config, store: LedgerStore, state: TuiState) -> None:
             width,
             preview,
             1,
-            config.max_shared_users,
             focused_gpu == gpu.index,
             usage_by_gpu.get(gpu.index, []),
             timeline_index,
             now,
-            state.timeline_style,
             gpu.index in config.disabled_gpus,
             config.booking_blackouts,
         )
@@ -785,7 +767,6 @@ def _draw(stdscr, config: Config, store: LedgerStore, state: TuiState) -> None:
         selected_id,
         width,
         color_map,
-        config.max_shared_users,
         height,
         focused_gpu,
         timeline_index,
@@ -803,7 +784,6 @@ def _draw(stdscr, config: Config, store: LedgerStore, state: TuiState) -> None:
             gpu,
             usage_by_gpu.get(focused_gpu, []),
             active,
-            config.max_shared_users,
             id_width,
         )
     else:
@@ -817,7 +797,6 @@ def _draw(stdscr, config: Config, store: LedgerStore, state: TuiState) -> None:
             active,
             state,
             selected_id,
-            config.max_shared_users,
             color_map,
             config.gpu_count,
             id_width,
@@ -904,9 +883,8 @@ def _header_lines(
     wide_details = (
         f" monitor={_collector_status_text(state.collector_status)} "
         f"| worker={_worker_status_text(state.worker_status)} "
-        f"| share={config.max_shared_users} slots/GPU "
         f"| GPUs={len(config.enabled_gpus)}/{config.gpu_count} enabled "
-        f"| style={state.timeline_style} | refresh={config.tui_refresh_seconds:g}s"
+        f"| refresh={config.tui_refresh_seconds:g}s"
     )
     if width >= 100 and len(wide_title) < width and len(wide_details) < width:
         title = wide_title
@@ -919,8 +897,7 @@ def _header_lines(
         suffix = (
             f" monitor={_collector_status_text(state.collector_status)} "
             f"| worker={_worker_status_text(state.worker_status)} "
-            f"| {config.max_shared_users} slots | GPUs={len(config.enabled_gpus)}/{config.gpu_count} "
-            f"| {state.timeline_style}"
+            f"| GPUs={len(config.enabled_gpus)}/{config.gpu_count}"
         )
         details = suffix.lstrip()
     limit = max(0, width - 1)
@@ -1093,11 +1070,7 @@ def _editor_banner_text(
         operation += f" {state.edit_reservation_id[:id_width]}"
     if state.edit_started:
         operation += " END-ONLY"
-    mode = (
-        f"S{preview.share_units}"
-        if preview.mode == MODE_SHARED
-        else "X"
-    )
+    mode = "S" if preview.mode == MODE_SHARED else "X"
     gpu_text = ",".join(map(str, preview.selected_gpus)) or "-"
     local_start = preview.start.astimezone()
     local_end = preview.end.astimezone()
@@ -1127,23 +1100,20 @@ def _draw_gpu_row(
     width: int,
     preview: Optional[AddPreview],
     band_rows: int,
-    shared_limit: int,
     focused: bool = False,
     process_usage: Sequence[ProcessUsage] = (),
     reservation_index: Optional[ReservationIndex] = None,
     now: Optional[datetime] = None,
-    timeline_style: str = "capacity",
     disabled: bool = False,
     booking_blackouts: Sequence[Tuple[str, str, str]] = (),
 ) -> None:
     view_end = start + timedelta(minutes=slot_minutes * timeline_width)
     if now is not None:
-        peak_shared = shared_capacity_units_for_gpu(
+        peak_shared = shared_record_count_for_gpu(
             active,
             gpu.index,
             now,
             now + timedelta(seconds=1),
-            shared_limit,
         )
         exclusive_now = _gpu_is_exclusive_now(
             active,
@@ -1158,7 +1128,6 @@ def _draw_gpu_row(
             start,
             view_end,
             reservation_index,
-            shared_limit,
         )
         exclusive_now = False
     violations = sum(1 for item in process_usage if item.violation)
@@ -1166,7 +1135,6 @@ def _draw_gpu_row(
         gpu,
         label_width,
         peak_shared,
-        shared_limit,
         violations,
         focused,
         exclusive_now,
@@ -1203,8 +1171,6 @@ def _draw_gpu_row(
                     lane,
                     band_rows,
                     reservation_index,
-                    shared_limit,
-                    timeline_style,
                 )
             char, color, attr = _decorate_timeline_cell(char, color, attr, left, right, now)
             _addstr(stdscr, row + lane, label_width + col, char, width, color, attr)
@@ -1232,7 +1198,6 @@ def _draw_selected_gpu_lanes(
     selected_id: Optional[str],
     width: int,
     color_map: dict[str, int],
-    shared_limit: int,
     height: int,
     focused_gpu: Optional[int] = None,
     reservation_index: Optional[ReservationIndex] = None,
@@ -1255,14 +1220,14 @@ def _draw_selected_gpu_lanes(
         gpu, related = detail
         minimum_lanes = 2
         reserved_rows = 8
-    lanes = _share_detail_rows(height, row, len(related), shared_limit, reserved_rows)
+    lanes = _share_detail_rows(height, row, len(related), reserved_rows)
     if lanes < minimum_lanes:
         return row
 
     visible = related[:lanes]
     for lane, reservation in enumerate(visible):
         hidden = len(related) - lanes if lane == lanes - 1 else 0
-        label = _share_lane_label(gpu, reservation, shared_limit, hidden, id_width)
+        label = _share_lane_label(gpu, reservation, hidden, id_width)
         label_color = _reservation_color(reservation, color_map)
         reservation_start = parse_iso(reservation["start_at"])
         reservation_end = parse_iso(reservation["end_at"])
@@ -1306,7 +1271,6 @@ def _draw_gpu_focus_panel(
     gpu: GpuSnapshot,
     usage: Sequence[ProcessUsage],
     reservations: Sequence[dict],
-    shared_limit: int,
     id_width: int = MIN_SHORT_ID_WIDTH,
 ) -> None:
     if top >= height - 2:
@@ -1352,7 +1316,6 @@ def _draw_gpu_focus_panel(
                 _gpu_booking_line(
                     reservation,
                     width,
-                    shared_limit,
                     id_width,
                     number=number,
                 ),
@@ -1392,12 +1355,12 @@ def _draw_gpu_focus_panel(
 def _gpu_booking_header(width: int, id_width: int) -> str:
     if width < 100:
         header = (
-            f"{'#':>3} {'ID':<{id_width}} {'User':<10} {'M':<1} {'Req':<5} "
+            f"{'#':>3} {'ID':<{id_width}} {'User':<10} {'M':<1} "
             f"{'VRAM':<7} {'Job':<10} {'Start':<11} {'End':<11} {'Dur':<5}"
         )
     else:
         header = (
-            f"{'#':>3} {'ID':<{id_width}} {'User':<12} {'Mode':<4} {'Req':<5} "
+            f"{'#':>3} {'ID':<{id_width}} {'User':<12} {'Mode':<4} "
             f"{'VRAM/GPU':<9} {'Job':<16} {'Start':<11} {'End':<11} {'Dur':<7}"
         )
     return header[: max(0, width - 1)]
@@ -1406,14 +1369,12 @@ def _gpu_booking_header(width: int, id_width: int) -> str:
 def _gpu_booking_line(
     reservation: dict,
     width: int,
-    shared_limit: int,
     id_width: int,
     *,
     number: int = 1,
 ) -> str:
     start = parse_iso(reservation["start_at"]).astimezone()
     end = parse_iso(reservation["end_at"]).astimezone()
-    request = _capacity_text(reservation, (), shared_limit)
     memory = _reservation_memory_text(reservation)
     job = _reservation_job_text(reservation)
     duration = _duration_text(end - start)
@@ -1421,7 +1382,7 @@ def _gpu_booking_line(
         line = (
             f"{number:>3} {str(reservation.get('id', ''))[:id_width]:<{id_width}} "
             f"{_truncate(str(reservation.get('username', '?')), 10):<10} "
-            f"{_mode_mark(reservation):<1} {request:<5} "
+            f"{_mode_mark(reservation):<1} "
             f"{_truncate(memory, 7):<7} {_truncate(job, 10):<10} "
             f"{start:%m-%d %H:%M} {end:%m-%d %H:%M} {_truncate(duration, 5):<5}"
         )
@@ -1429,7 +1390,7 @@ def _gpu_booking_line(
         line = (
             f"{number:>3} {str(reservation.get('id', ''))[:id_width]:<{id_width}} "
             f"{_truncate(str(reservation.get('username', '?')), 12):<12} "
-            f"{str(reservation.get('mode', '?'))[:4]:<4} {request:<5} "
+            f"{str(reservation.get('mode', '?'))[:4]:<4} "
             f"{_truncate(memory, 9):<9} {_truncate(job, 16):<16} "
             f"{start:%m-%d %H:%M} {end:%m-%d %H:%M} {_truncate(duration, 7):<7}"
         )
@@ -1503,8 +1464,6 @@ def _cell_for_gpu(
     lane: int = 0,
     lane_count: int = 1,
     reservation_index: Optional[ReservationIndex] = None,
-    shared_limit: int = 1,
-    shared_style: str = "capacity",
 ) -> Tuple[str, int, int]:
     if reservation_index is None:
         overlapping_spans = sorted(
@@ -1547,23 +1506,11 @@ def _cell_for_gpu(
     chosen = _choose_selected_or_first(shared_items, selected_id)
     if chosen is None:
         return FREE_CHAR, COLOR_FREE, 0
-    visual_slots = _shared_visual_slots(shared_items, shared_limit)
-    occupied_slots = [item for item in visual_slots if item is not None]
     if lane_count <= 1:
-        if shared_style == "solid" and len(shared_items) == 1:
-            attr = curses.A_BOLD
-            if selected_id and chosen.get("id") == selected_id:
-                attr |= curses.A_BLINK
-            return BAR_CHAR, _reservation_color(chosen, color_map), attr
-        pair_source = (
-            occupied_slots
-            if shared_style == "solid" and occupied_slots
-            else visual_slots
-        )
-        top_item, bottom_item = _shared_visual_pair(pair_source, col)
+        top_item, bottom_item = _shared_visual_pair(shared_items, col)
         return _render_shared_pair(top_item, bottom_item, color_map, selected_id, col)
 
-    visible = _shared_lane_item(occupied_slots, selected_id, col, lane, lane_count)
+    visible = _shared_lane_item(shared_items, selected_id, col, lane, lane_count)
     attr = curses.A_BOLD
     if selected_id and visible.get("id") == selected_id:
         attr |= curses.A_BLINK
@@ -1636,7 +1583,6 @@ def _draw_reservation_panel(
     active: Sequence[dict],
     state: TuiState,
     selected_id: Optional[str],
-    shared_limit: int,
     color_map: dict[str, int],
     gpu_count: int,
     id_width: int = MIN_SHORT_ID_WIDTH,
@@ -1668,8 +1614,6 @@ def _draw_reservation_panel(
             reservation,
             prefix,
             width,
-            active,
-            shared_limit,
             gpu_count,
             id_width,
         )
@@ -1781,7 +1725,7 @@ def _footer_label(state: TuiState, preview: Optional[AddPreview], width: int) ->
         compact = f" {operation} | arrows | f first | Enter | Esc | ?"
         long = (
             f" {operation} {state.speed_multiplier}x | arrows move | Space GPU | [] duration | ,. quick "
-            "| -/= zoom | Shift faster | v speed | m memory | u share | s/x "
+            "| -/= zoom | Shift faster | v speed | m memory | s/x "
             "| 1-9/f earliest | o nearest | g fixed "
             "| r reset | Enter/Esc | ? help "
         )
@@ -1792,7 +1736,7 @@ def _footer_label(state: TuiState, preview: Optional[AddPreview], width: int) ->
         long = (
             " GPU FOCUS | up/down select GPU | Tab reservations | a add here "
             "| Enter details | -/= zoom | <-/-> history/future | Shift faster "
-            "| v speed | z style | u usage | n NOW | r refresh | i admin | ? help | q quit "
+            "| v speed | u usage | n NOW | r refresh | i admin | ? help | q quit "
         )
     else:
         short = " RSV | arrows | Enter details | Tab GPU | a/e/d | u usage | n NOW | ? | q quit"
@@ -1800,7 +1744,7 @@ def _footer_label(state: TuiState, preview: Optional[AddPreview], width: int) ->
         long = (
             " RESERVATIONS | up/down select | Enter details | Tab GPUs | a add | e edit | d delete "
             f"| -/= zoom {state.slot_minutes}m/col | <-/-> history/future | Shift faster "
-            "| v speed | z style | u usage | n NOW | r refresh | i admin | ? help | q quit "
+            "| v speed | u usage | n NOW | r refresh | i admin | ? help | q quit "
         )
     return _first_fitting_footer((long, short, compact), width)
 
@@ -1852,7 +1796,6 @@ def _start_add_select(config: Config, state: TuiState) -> None:
     state.add_booking_mode = config.default_mode
     state.add_expected_memory_mb = None
     state.add_model_filter = ""
-    state.add_share_units = 1
     if config.enabled_gpus:
         state.message = "Add: 1-9/f finds earliest from NOW; arrows set a new search start"
         state.error = False
@@ -1909,7 +1852,6 @@ def _load_edit_state(config: Config, state: TuiState, reservation: dict) -> None
     raw_memory = reservation.get("expected_memory_mb")
     state.add_expected_memory_mb = int(raw_memory) if raw_memory is not None else None
     state.add_model_filter = ""
-    state.add_share_units = reservation_share_units(reservation, config.max_shared_users)
     state.message = (
         "running reservation: resources and elapsed time locked; adjust end with [ ]"
         if state.edit_started
@@ -2092,36 +2034,6 @@ def _handle_add_key(
         state.message = f"expected memory: {_editor_memory_label(state)}"
         state.error = False
         return
-    if key == ord("u"):
-        if stdscr is None:
-            state.message = "press u in the live TUI to set shared capacity"
-            state.error = False
-            return
-        if state.add_booking_mode == MODE_EXCLUSIVE:
-            state.message = "share capacity applies only to shared reservations"
-            state.error = True
-            return
-        default = str(state.add_share_units)
-        usage = _editor_shared_slot_usage(config, store, state)
-        raw = _prompt_line(
-            stdscr,
-            f"Slots/GPU max={config.max_shared_users} {_editor_slot_usage_text(usage)} request=",
-            default,
-            title="Shared slots",
-        )
-        if raw:
-            try:
-                state.add_share_units = parse_share_units(raw, config.max_shared_users)
-            except ValueError as exc:
-                state.message = str(exc)
-                state.error = True
-                return
-        state.message = (
-            f"shared request: {state.add_share_units} slot(s)/GPU; "
-            f"maximum {config.max_shared_users}"
-        )
-        state.error = False
-        return
     if key in (ord("r"), ord("R")):
         _reset_editor(config, store, state)
         return
@@ -2173,20 +2085,8 @@ def _handle_add_key(
                         gpu_memory_capacity_mb=state.gpu_memory_capacity_mb,
                     )
                 else:
-                    request = EditRequest(
-                        actor=_current_actor(),
-                        reservation_id=state.edit_reservation_id,
-                        start_at=preview.start,
-                        duration_seconds=int((preview.end - preview.start).total_seconds()),
-                        mode=preview.mode,
-                        preferred_gpus=list(preview.selected_gpus),
-                        count=len(preview.selected_gpus),
-                        allow_queue=False,
-                        expected_memory_mb=state.add_expected_memory_mb,
-                        update_expected_memory=True,
-                        gpu_memory_capacity_mb=state.gpu_memory_capacity_mb,
-                        share_units=state.add_share_units if preview.mode == MODE_SHARED else None,
-                        update_share_units=True,
+                    request = _edit_request_for_preview(
+                        state, preview, _find_reservation_record(ledger, state.edit_reservation_id)
                     )
                 result = edit_booking(store, config, request)
             else:
@@ -2203,7 +2103,6 @@ def _handle_add_key(
                         allow_queue=False,
                         expected_memory_mb=state.add_expected_memory_mb,
                         gpu_memory_capacity_mb=state.gpu_memory_capacity_mb,
-                        share_units=state.add_share_units if preview.mode == MODE_SHARED else None,
                     ),
                 )
         except BookingError as exc:
@@ -2239,6 +2138,56 @@ def _cycle_model_filter(config: Config, state: TuiState) -> None:
         else "automatic search uses any GPU model"
     )
     state.error = False
+
+
+def _find_reservation_record(ledger: dict, reservation_id: str) -> Optional[dict]:
+    return next(
+        (
+            item
+            for item in ledger.get("reservations", [])
+            if item.get("id") == reservation_id
+        ),
+        None,
+    )
+
+
+def _edit_request_for_preview(
+    state: TuiState, preview: AddPreview, current: Optional[dict]
+) -> EditRequest:
+    if current is None:
+        raise BookingError("reservation not found")
+    duration_seconds = int((preview.end - preview.start).total_seconds())
+    if preview.mode != current.get("mode"):
+        unchanged_time = (
+            preview.start == parse_iso(current["start_at"])
+            and preview.end == parse_iso(current["end_at"])
+        )
+        if not unchanged_time or state.add_expected_memory_mb != current.get(
+            "expected_memory_mb"
+        ):
+            raise BookingError(
+                "switching between shared and exclusive must be its own edit; "
+                "change time or memory separately"
+            )
+        return EditRequest(
+            actor=_current_actor(),
+            reservation_id=str(current["id"]),
+            mode=preview.mode,
+            preferred_gpus=list(preview.selected_gpus),
+        )
+    return EditRequest(
+        actor=_current_actor(),
+        reservation_id=str(current["id"]),
+        start_at=preview.start,
+        duration_seconds=duration_seconds,
+        mode=preview.mode,
+        preferred_gpus=list(preview.selected_gpus),
+        count=len(preview.selected_gpus),
+        allow_queue=False,
+        expected_memory_mb=state.add_expected_memory_mb,
+        update_expected_memory=True,
+        gpu_memory_capacity_mb=state.gpu_memory_capacity_mb,
+    )
 
 
 def _find_add_slot(
@@ -2311,7 +2260,6 @@ def _find_add_slot(
             start_at=search_start,
             mode=mode,
             expected_memory_mb=state.add_expected_memory_mb,
-            share_units=state.add_share_units,
             excluded_gpus=excluded,
         )
         if not fixed_gpus
@@ -2324,7 +2272,6 @@ def _find_add_slot(
         "gpu_scores": allocator.scores,
         "expected_memory_mb": state.add_expected_memory_mb,
         "gpu_memory_capacity_mb": state.gpu_memory_capacity_mb,
-        "share_units": state.add_share_units if mode == MODE_SHARED else 1,
     }
     if nearest:
         slot = find_nearest_slot(
@@ -2840,7 +2787,6 @@ def _show_gpu_details(
             _gpu_booking_line(
                 item,
                 160,
-                config.max_shared_users,
                 id_width,
                 number=number,
             )
@@ -2878,7 +2824,7 @@ def _show_selected_reservation_details(
 
 
 def _reservation_detail_lines(reservation: dict, config: Config, actor: Actor) -> List[str]:
-    public = public_reservation(reservation, actor, config.max_shared_users)
+    public = public_reservation(reservation, actor)
     start = parse_iso(str(public["start_at"]))
     end = parse_iso(str(public["end_at"]))
     owner = f"{public.get('username', 'unknown')} (UID {public.get('uid', 'unknown')})"
@@ -2892,11 +2838,6 @@ def _reservation_detail_lines(reservation: dict, config: Config, actor: Actor) -
         f"GPUs: {gpus}",
     ]
     if public.get("mode") == MODE_SHARED:
-        lines.append(
-            "Shared slots/GPU: "
-            f"request {public.get('share_units_per_gpu', 1)}; "
-            f"server max {public.get('share_capacity_units_per_gpu', config.max_shared_users)}"
-        )
         expected_memory = public.get("expected_memory_mb_per_gpu")
         memory_text = (
             f"{int(expected_memory) / 1024:.1f} GiB"
@@ -3006,8 +2947,6 @@ def _build_add_preview(ledger: dict, config: Config, state: TuiState, view_start
             False,
             f"start must be at or after {local_earliest:%m-%d %H:%M}",
             blink=state.add_mode,
-            share_units=state.add_share_units,
-            share_capacity=config.max_shared_users,
         )
     if not selected:
         return AddPreview(
@@ -3019,8 +2958,6 @@ def _build_add_preview(ledger: dict, config: Config, state: TuiState, view_start
             False,
             "select at least one GPU with space",
             blink=state.add_mode,
-            share_units=state.add_share_units,
-            share_capacity=config.max_shared_users,
         )
     disabled = sorted(set(selected) & set(config.disabled_gpus))
     if disabled:
@@ -3033,8 +2970,6 @@ def _build_add_preview(ledger: dict, config: Config, state: TuiState, view_start
             False,
             f"GPU {','.join(map(str, disabled))} disabled by the administrator",
             blink=state.add_mode,
-            share_units=state.add_share_units,
-            share_capacity=config.max_shared_users,
         )
     if state.edit_started:
         reservation = next(
@@ -3049,8 +2984,6 @@ def _build_add_preview(ledger: dict, config: Config, state: TuiState, view_start
             return AddPreview(
                 start, end, selected, cursor_gpu, mode, False,
                 "reservation not found", blink=False,
-                share_units=state.add_share_units,
-                share_capacity=config.max_shared_users,
             )
         earliest_end = ceil_to_slot(now, slot_minutes)
         if end < earliest_end or end <= now:
@@ -3058,8 +2991,6 @@ def _build_add_preview(ledger: dict, config: Config, state: TuiState, view_start
                 start, end, selected, cursor_gpu, mode, False,
                 f"end must be at or after {earliest_end.astimezone():%m-%d %H:%M}",
                 blink=False,
-                share_units=state.add_share_units,
-                share_capacity=config.max_shared_users,
             )
         current_end = parse_iso(reservation["end_at"])
         if end > current_end:
@@ -3071,8 +3002,6 @@ def _build_add_preview(ledger: dict, config: Config, state: TuiState, view_start
                 return AddPreview(
                     start, end, selected, cursor_gpu, mode, False, policy_reason,
                     blink=False,
-                    share_units=state.add_share_units,
-                    share_capacity=config.max_shared_users,
                 )
             availability_ledger = _availability_ledger(ledger, state, at=now)
             for gpu in selected:
@@ -3083,24 +3012,18 @@ def _build_add_preview(ledger: dict, config: Config, state: TuiState, view_start
                     end,
                     mode,
                     _current_actor().uid,
-                    config.max_shared_users,
                     state.add_expected_memory_mb,
                     state.gpu_memory_capacity_mb,
                     config.shared_memory_reserve_mb,
-                    state.add_share_units if mode == MODE_SHARED else 1,
                 )
                 if not ok:
                     return AddPreview(
                         start, end, selected, cursor_gpu, mode, False, reason,
                         blink=False,
-                        share_units=state.add_share_units,
-                        share_capacity=config.max_shared_users,
                     )
         return AddPreview(
             start, end, selected, cursor_gpu, mode, True,
             blink=False,
-            share_units=state.add_share_units,
-            share_capacity=config.max_shared_users,
         )
     availability_ledger = _availability_ledger(ledger, state, at=now)
     for gpu in selected:
@@ -3111,11 +3034,9 @@ def _build_add_preview(ledger: dict, config: Config, state: TuiState, view_start
             end,
             mode,
             _current_actor().uid,
-            config.max_shared_users,
             state.add_expected_memory_mb,
             state.gpu_memory_capacity_mb,
             config.shared_memory_reserve_mb,
-            state.add_share_units if mode == MODE_SHARED else 1,
         )
         if not ok:
             return AddPreview(
@@ -3127,8 +3048,6 @@ def _build_add_preview(ledger: dict, config: Config, state: TuiState, view_start
                 False,
                 reason,
                 blink=state.add_mode,
-                share_units=state.add_share_units,
-                share_capacity=config.max_shared_users,
             )
     return AddPreview(
         start,
@@ -3138,8 +3057,6 @@ def _build_add_preview(ledger: dict, config: Config, state: TuiState, view_start
         mode,
         True,
         blink=state.add_mode,
-        share_units=state.add_share_units,
-        share_capacity=config.max_shared_users,
     )
 
 
@@ -3149,67 +3066,11 @@ def _preview_status_text(preview: AddPreview, operation: str = "add") -> str:
     duration = _duration_detail_text(local_end - local_start)
     gpu_text = ",".join(map(str, preview.selected_gpus)) or "-"
     status = "ok" if preview.valid else preview.reason
-    share = (
-        f" share={share_text(preview.share_units, preview.share_capacity)}"
-        if preview.mode == MODE_SHARED
-        else ""
-    )
     return (
-        f"{operation} {preview.mode}{share} GPU={gpu_text} "
+        f"{operation} {preview.mode} GPU={gpu_text} "
         f"{_weekday_label(local_start)} {local_start:%m-%d %H:%M}->{local_end:%m-%d %H:%M} "
         f"{duration} | {status}"
     )
-
-
-def _editor_shared_slot_usage(
-    config: Config,
-    store: LedgerStore,
-    state: TuiState,
-) -> dict[int, int]:
-    view_start = _editor_view_start(state)
-    start = view_start + timedelta(
-        minutes=state.add_start_steps * state.booking_slot_minutes
-    )
-    end = start + timedelta(
-        minutes=state.add_duration_steps * state.booking_slot_minutes
-    )
-    active = [
-        item
-        for item in list_active(store.load())
-        if str(item.get("id")) != state.edit_reservation_id
-    ]
-    selected = state.add_selected_gpus or {state.add_cursor_gpu}
-    usage = {}
-    for gpu in sorted(selected):
-        overlapping = [
-            item
-            for item in active
-            if gpu in item.get("gpus", [])
-            and parse_iso(item["start_at"]) < end
-            and start < parse_iso(item["end_at"])
-        ]
-        if any(item.get("mode") == MODE_EXCLUSIVE for item in overlapping):
-            usage[gpu] = config.max_shared_users
-        else:
-            usage[gpu] = shared_capacity_units_for_gpu(
-                overlapping,
-                gpu,
-                start,
-                end,
-                config.max_shared_users,
-            )
-    return usage
-
-
-def _editor_slot_usage_text(usage: dict[int, int]) -> str:
-    if not usage:
-        return "used=0"
-    if len(usage) <= 4:
-        return "used=" + ",".join(
-            f"G{gpu}:{used}" for gpu, used in sorted(usage.items())
-        )
-    values = list(usage.values())
-    return f"used={min(values)}-{max(values)} on {len(values)} GPUs"
 
 
 def _memory_input_text(value: Optional[int]) -> str:
@@ -3250,16 +3111,14 @@ def _table_header(
     gpu_width = _reservation_gpu_width(width, gpu_count)
     gpu_header = "GPU"
     if width < 100:
-        return f"{'#':>3} {'ID':<{id_width}} {'User':<10} {'M':<1} {gpu_header:<{gpu_width}} {'Req':<5} {'Start':<11} {'End':<11} {'Dur':<7}"
-    return f"{'#':>3} {'ID':<{id_width}} {'User':<16} {'Mode':<4} {gpu_header:<{gpu_width}} {'Req':<5} {'Start':<11} {'End':<11} {'Dur':<7}"
+        return f"{'#':>3} {'ID':<{id_width}} {'User':<10} {'M':<1} {gpu_header:<{gpu_width}} {'Start':<11} {'End':<11} {'Dur':<7}"
+    return f"{'#':>3} {'ID':<{id_width}} {'User':<16} {'Mode':<4} {gpu_header:<{gpu_width}} {'Start':<11} {'End':<11} {'Dur':<7}"
 
 
 def _reservation_table_line(
     reservation: dict,
     prefix: str,
     width: int,
-    active: Sequence[dict],
-    shared_limit: int,
     gpu_count: int = GPU_MAP_SIZE,
     id_width: int = MIN_SHORT_ID_WIDTH,
 ) -> str:
@@ -3269,13 +3128,11 @@ def _reservation_table_line(
     user_width = 10 if width < 100 else 16
     gpu_width = _reservation_gpu_width(width, gpu_count)
     mode_label = _mode_mark(reservation) if width < 100 else reservation.get("mode", "")[:4]
-    cap = _capacity_text(reservation, active, shared_limit)
     return (
         f"{prefix:>3} {reservation['id'][:id_width]:<{id_width}} "
         f"{_truncate(str(reservation.get('username', '')), user_width):<{user_width}} "
         f"{mode_label:<{1 if width < 100 else 4}} "
         f"{_reservation_gpu_text(reservation.get('gpus', []), gpu_count, gpu_width):<{gpu_width}} "
-        f"{cap:<5} "
         f"{start:%m-%d %H:%M} {end:%m-%d %H:%M} {duration:<7}"
     )
 
@@ -3291,12 +3148,6 @@ def _reservation_gpu_width(width: int, gpu_count: int) -> int:
     if gpu_count <= GPU_POSITION_MAP_MAX:
         return max(3, gpu_count)
     return 8 if width < 100 else 12
-
-
-def _capacity_text(reservation: dict, active: Sequence[dict], shared_limit: int) -> str:
-    if reservation.get("mode") == MODE_EXCLUSIVE:
-        return "-"
-    return f"{reservation_share_units(reservation, shared_limit)}/{shared_limit}"
 
 
 def _reservation_color_map(
@@ -3402,7 +3253,6 @@ def _share_detail_rows(
     height: int,
     row: int,
     peak: int,
-    shared_limit: int,
     reserved_rows: int = 8,
 ) -> int:
     if peak <= 0:
@@ -3410,7 +3260,7 @@ def _share_detail_rows(
     available = max(0, height - row - reserved_rows)
     if available <= 0:
         return 0
-    return min(max(1, peak), max(1, shared_limit), available)
+    return min(max(1, peak), available)
 
 
 def _visible_shared_reservations(
@@ -3491,17 +3341,12 @@ def _related_shared_reservations(
 def _share_lane_label(
     gpu: int,
     reservation: dict,
-    shared_limit: int,
     hidden: int = 0,
     id_width: int = MIN_SHORT_ID_WIDTH,
 ) -> str:
     username = _truncate(str(reservation.get("username", "?")), 10)
     suffix = f" +{hidden}" if hidden else ""
-    units = reservation_share_units(reservation, shared_limit)
-    return (
-        f"G{gpu} {units}/{shared_limit} "
-        f"{str(reservation.get('id', ''))[:id_width]} {username}{suffix}"
-    )
+    return f"G{gpu} {str(reservation.get('id', ''))[:id_width]} {username}{suffix}"
 
 
 def _peak_shared_count_for_gpu(
@@ -3510,7 +3355,6 @@ def _peak_shared_count_for_gpu(
     start: datetime,
     end: datetime,
     reservation_index: Optional[ReservationIndex] = None,
-    shared_limit: int = 1,
 ) -> int:
     if reservation_index is not None:
         spans = [item for item in reservation_index.overlapping(gpu, start, end) if item.mode == MODE_SHARED]
@@ -3521,11 +3365,7 @@ def _peak_shared_count_for_gpu(
         ordered = sorted(points)
         return max(
             (
-                sum(
-                    reservation_share_units(item.record, shared_limit)
-                    for item in spans
-                    if item.start < right and left < item.end
-                )
+                sum(1 for item in spans if item.start < right and left < item.end)
                 for left, right in zip(ordered, ordered[1:])
                 if left < right
             ),
@@ -3551,7 +3391,7 @@ def _peak_shared_count_for_gpu(
         peak = max(
             peak,
             sum(
-                reservation_share_units(item, shared_limit)
+                1
                 for item in shared
                 if parse_iso(item["start_at"]) < right
                 and left < parse_iso(item["end_at"])
@@ -3564,7 +3404,6 @@ def _gpu_label(
     gpu: GpuSnapshot,
     width: int,
     peak_shared: int = 0,
-    shared_limit: int = 1,
     violations: int = 0,
     exclusive: bool = False,
     disabled: bool = False,
@@ -3573,7 +3412,7 @@ def _gpu_label(
     capacity_field = _truncate(
         "OFF"
         if disabled
-        else (f"X/{shared_limit}" if exclusive else f"{peak_shared}/{shared_limit}"),
+        else ("X" if exclusive else str(peak_shared)),
         5,
     )
     extras = [f"!{violations}"] if violations else []
@@ -3597,7 +3436,6 @@ def _gpu_row_label(
     gpu: GpuSnapshot,
     width: int,
     peak_shared: int = 0,
-    shared_limit: int = 1,
     violations: int = 0,
     focused: bool = False,
     exclusive: bool = False,
@@ -3608,7 +3446,6 @@ def _gpu_row_label(
         gpu,
         max(0, width - 1),
         peak_shared,
-        shared_limit,
         violations,
         exclusive,
         disabled,
@@ -3641,7 +3478,7 @@ def _timeline_label_width(terminal_width: int) -> int:
 
 
 def _gpu_metrics_header(width: int) -> str:
-    return f"{'GPU':>3} {'Cap':>5} {'Util':>4}|{'Free':>5}"[:width].ljust(width)
+    return f"{'GPU':>3} {'Shr':>5} {'Util':>4}|{'Free':>5}"[:width].ljust(width)
 
 
 def _append_complete_metrics(core: str, extras: Sequence[str], width: int) -> str:
@@ -3671,26 +3508,8 @@ def _shared_lane_item(
     return shared_items[lane_index]
 
 
-def _shared_visual_slots(
-    shared_items: Sequence[dict], capacity_units: int
-) -> List[Optional[dict]]:
-    remaining = [
-        [item, reservation_share_units(item, max(1, capacity_units))]
-        for item in shared_items
-    ]
-    slots: List[Optional[dict]] = []
-    while any(units > 0 for _item, units in remaining):
-        for entry in remaining:
-            if entry[1] <= 0:
-                continue
-            slots.append(entry[0])
-            entry[1] -= 1
-    slots.extend([None] * max(0, capacity_units - len(slots)))
-    return slots or [None]
-
-
 def _shared_visual_pair(
-    slots: Sequence[Optional[dict]], col: int
+    slots: Sequence[dict], col: int
 ) -> Tuple[Optional[dict], Optional[dict]]:
     count = len(slots)
     top_index = (max(0, col) * 2) % count
@@ -4059,7 +3878,7 @@ def _print_fallback(config: Config, store: LedgerStore) -> None:
     print("GPUBK TUI fallback")
     print(f"{administrator_display_lines(administrator_info(config))[0]}; details: bk info")
     print(
-        f"data={config.data_dir} shared_capacity={config.max_shared_users} slots/GPU "
+        f"data={config.data_dir} "
         f"enabled_GPUs={len(config.enabled_gpus)}/{config.gpu_count}"
     )
     if config.disabled_gpus:
@@ -4069,12 +3888,7 @@ def _print_fallback(config: Config, store: LedgerStore) -> None:
     id_width = _visible_id_width(active)
     for reservation in active:
         gpus = ",".join(str(item) for item in reservation.get("gpus", []))
-        share = (
-            f" share={share_text(reservation_share_units(reservation, config.max_shared_users), config.max_shared_users)}"
-            if reservation.get("mode") == MODE_SHARED
-            else ""
-        )
         print(
-            f"- {reservation['id'][:id_width]} {reservation['mode']}{share} "
+            f"- {reservation['id'][:id_width]} {reservation['mode']} "
             f"GPU={gpus} {format_local_range(reservation['start_at'], reservation['end_at'])}"
         )

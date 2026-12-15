@@ -40,7 +40,6 @@ from .models import (
 )
 from .policy import bind_ledger_policy, validate_ledger_policy
 from .schedule_index import ReservationIndex, ReservationSpan
-from .sharing import inferred_share_memory_mb, normalize_share_units, reservation_share_units
 from .storage import LedgerStore
 from .timeparse import normalize_queue_start, parse_iso, to_iso, utc_now
 
@@ -72,9 +71,6 @@ def add_booking(
     budget = normalize_host_budget(config, request.host_cpus, request.host_memory_mb)
     label = normalize_label(request.label)
     expected_memory_mb = _normalize_expected_memory(request.expected_memory_mb)
-    share_units = _request_share_units(request.mode, request.share_units, config.max_shared_users)
-    if request.mode == MODE_SHARED and config.require_shared_memory and expected_memory_mb is None:
-        raise BookingError("shared reservations must include a resolved memory budget")
     memory_capacities = _normalize_memory_capacities(request.gpu_memory_capacity_mb, config)
 
     def mutate(ledger: dict):
@@ -99,10 +95,21 @@ def add_booking(
             preferred,
             expected_memory_mb,
             job_metadata,
-            share_units,
             excluded,
         )
         if op_id:
+            from . import share_requests
+
+            replayed = share_requests.find_request_replay(
+                ledger, request.actor.uid, op_id, operation_signature
+            )
+            if replayed is not None:
+                return (
+                    ledger,
+                    BookingResult({}, False, "operation already applied", request=replayed),
+                    [],
+                    changed,
+                )
             applied = _find_applied_operation(ledger, request.actor.uid, op_id)
             if applied is not None:
                 action, existing, existing_signature = applied
@@ -116,7 +123,6 @@ def add_booking(
                         existing,
                         expected_memory_mb,
                         job_metadata,
-                        share_units,
                         job_digest_aliases=job_digest_aliases,
                     )
                 ):
@@ -134,7 +140,6 @@ def add_booking(
                     request.mode,
                     expected_memory_mb,
                     job_metadata,
-                    share_units,
                     job_digest_aliases,
                 )
                 if duplicate is not None and all(
@@ -152,7 +157,6 @@ def add_booking(
                     request.mode,
                     expected_memory_mb,
                     job_metadata,
-                    share_units,
                     job_digest_aliases,
                 )
                 if duplicate is not None and all(
@@ -181,18 +185,48 @@ def add_booking(
             gpu_scores,
             expected_memory_mb,
             memory_capacities,
-            share_units,
             excluded,
             host_budget=budget,
             now=now,
         )
         if slot is None:
-            reason = host_budget_conflict(
-                ledger, config, start, end, budget
-            ) or _availability_failure_message(
-                ledger, config, request, start, end, preferred
+            host_reason = host_budget_conflict(ledger, config, start, end, budget)
+            if host_reason:
+                raise BookingError(host_reason)
+            if request.mode == MODE_SHARED and not request.allow_queue:
+                from . import share_requests
+
+                proposed = share_requests.propose_share_request(
+                    ledger,
+                    config,
+                    request,
+                    now=now,
+                    start=start,
+                    end=end,
+                    preferred=preferred,
+                    excluded=excluded,
+                    gpu_order=gpu_order,
+                    expected_memory_mb=expected_memory_mb,
+                    memory_capacities=memory_capacities,
+                    budget=budget,
+                    label=label,
+                    op_id=op_id,
+                    operation_signature=operation_signature,
+                    job_metadata=job_metadata,
+                )
+                if proposed is not None:
+                    pending, logs = proposed
+                    return (
+                        ledger,
+                        BookingResult({}, False, "share request pending", request=pending),
+                        logs,
+                        True,
+                    )
+            raise BookingError(
+                _availability_failure_message(
+                    ledger, config, request, start, end, preferred
+                )
             )
-            raise BookingError(reason)
         scheduled_start, gpus = slot
         scheduled_end = booking_end(scheduled_start, duration, now, config.slot_minutes)
         queued = scheduled_start > start
@@ -218,8 +252,6 @@ def add_booking(
             reservation["label"] = label
         if expected_memory_mb is not None:
             reservation["expected_memory_mb"] = expected_memory_mb
-        if request.mode == MODE_SHARED:
-            reservation["share_units"] = share_units
         if op_id is not None:
             reservation["operation_signature"] = operation_signature
         if job_metadata is not None:
@@ -267,13 +299,6 @@ def find_applied_create(
         raise BookingError("legacy job digest aliases require job metadata")
     normalize_host_budget(config, request.host_cpus, request.host_memory_mb)
     expected_memory_mb = _normalize_expected_memory(request.expected_memory_mb)
-    share_units = _request_share_units(
-        request.mode,
-        request.share_units,
-        config.max_shared_users,
-    )
-    if request.mode == MODE_SHARED and config.require_shared_memory and expected_memory_mb is None:
-        raise BookingError("shared reservations must include a resolved memory budget")
     start = _normalize_start(
         request.start_at,
         request.allow_queue,
@@ -289,9 +314,15 @@ def find_applied_create(
         preferred,
         expected_memory_mb,
         job_intent,
-        share_units,
         excluded,
     )
+    from . import share_requests
+
+    replayed = share_requests.find_request_replay(
+        ledger, request.actor.uid, op_id, operation_signature
+    )
+    if replayed is not None:
+        return BookingResult({}, False, "operation already applied", request=replayed)
     applied = _find_applied_operation(ledger, request.actor.uid, op_id)
     if applied is None:
         return None
@@ -305,7 +336,6 @@ def find_applied_create(
             existing,
             expected_memory_mb,
             job_intent,
-            share_units,
             job_digest_aliases=normalized_job_digest_aliases,
         )
     ):
@@ -528,22 +558,19 @@ def edit_booking(
             if request.update_expected_memory
             else reservation.get("expected_memory_mb")
         )
-        if mode == MODE_SHARED:
-            stored_share_units = (
-                reservation_share_units(reservation, config.max_shared_users)
-                if reservation.get("mode") == MODE_SHARED
-                else None
-            )
-            share_units = _request_share_units(
+        if mode != reservation.get("mode"):
+            from . import share_requests
+
+            return share_requests.switch_mode(
+                ledger,
+                config,
+                request,
+                reservation,
                 mode,
-                request.share_units if request.update_share_units else stored_share_units,
-                config.max_shared_users,
-            )
-        else:
-            share_units = _request_share_units(
-                mode,
-                request.share_units if request.update_share_units else None,
-                config.max_shared_users,
+                now,
+                op_id,
+                operation_signature,
+                changed,
             )
         memory_capacities = _normalize_memory_capacities(request.gpu_memory_capacity_mb, config)
 
@@ -577,8 +604,6 @@ def edit_booking(
             raise BookingError(
                 f"cannot edit reservation after job entered {job.get('status')} state"
             )
-        if mode == MODE_SHARED and config.require_shared_memory and expected_memory_mb is None:
-            raise BookingError("shared reservations must include a resolved memory budget")
         requested_start = (
             request.start_at if request.start_at is not None else current_start
         )
@@ -646,7 +671,6 @@ def edit_booking(
             gpu_scores,
             expected_memory_mb,
             memory_capacities,
-            share_units,
             excluded,
             host_budget=budget,
         )
@@ -672,7 +696,6 @@ def edit_booking(
                 allow_queue=request.allow_queue,
                 expected_memory_mb=expected_memory_mb,
                 gpu_memory_capacity_mb=memory_capacities,
-                share_units=share_units if mode == MODE_SHARED else None,
                 excluded_gpus=list(excluded),
             )
             reason = _availability_failure_message(shadow_ledger, config, reason_request, start, end, preferred)
@@ -692,10 +715,6 @@ def edit_booking(
             reservation.pop("expected_memory_mb", None)
         else:
             reservation["expected_memory_mb"] = expected_memory_mb
-        if mode == MODE_SHARED:
-            reservation["share_units"] = share_units
-        else:
-            reservation.pop("share_units", None)
         reservation.update(budget)
         history_op_id = _append_edit_history(
             reservation,
@@ -734,12 +753,10 @@ def _edit_started_reservation(
 ):
     immutable_changes = (
         request.start_at is not None
-        or request.mode is not None
         or request.preferred_gpus is not None
         or request.excluded_gpus is not None
         or request.count is not None
         or request.update_expected_memory
-        or request.update_share_units
         or request.allow_queue
         or request.host_cpus is not None
         or request.host_memory_mb is not None
@@ -747,7 +764,7 @@ def _edit_started_reservation(
     if immutable_changes:
         raise BookingError(
             "a started reservation may only change its end time; "
-            "elapsed time, GPUs, mode, share, and memory are immutable"
+            "elapsed time, GPUs, and memory are immutable"
         )
     if request.duration_seconds is None:
         raise BookingError("a started reservation edit must provide a new total duration")
@@ -799,11 +816,6 @@ def _edit_started_reservation(
             _normalize_gpu_scores(request.gpu_scores, config),
             _normalize_expected_memory(reservation.get("expected_memory_mb")),
             memory_capacities,
-            (
-                reservation_share_units(reservation, config.max_shared_users)
-                if mode == MODE_SHARED
-                else 1
-            ),
             (),
             host_budget=normalize_host_budget(
                 config, reservation.get("host_cpus"), reservation.get("host_memory_mb")
@@ -861,7 +873,6 @@ def _reservation_edit_state(reservation: dict) -> dict:
             if key in reservation
         },
         "expected_memory_mb": reservation.get("expected_memory_mb"),
-        "share_units": reservation.get("share_units"),
     }
 
 
@@ -981,7 +992,6 @@ def find_available_gpus(
     gpu_scores: Optional[Dict[int, float]] = None,
     expected_memory_mb: Optional[int] = None,
     gpu_memory_capacity_mb: Optional[Dict[int, int]] = None,
-    share_units: int = 1,
     excluded_gpus: Optional[Sequence[int]] = None,
 ) -> List[int]:
     gpus, _reason = find_available_gpus_with_reason(
@@ -996,7 +1006,6 @@ def find_available_gpus(
         gpu_scores,
         expected_memory_mb,
         gpu_memory_capacity_mb,
-        share_units,
         excluded_gpus,
     )
     return gpus
@@ -1014,7 +1023,6 @@ def find_available_gpus_with_reason(
     gpu_scores: Optional[Dict[int, float]] = None,
     expected_memory_mb: Optional[int] = None,
     gpu_memory_capacity_mb: Optional[Dict[int, int]] = None,
-    share_units: int = 1,
     excluded_gpus: Optional[Sequence[int]] = None,
 ) -> Tuple[List[int], str]:
     validate_ledger_policy(ledger, config)
@@ -1030,7 +1038,6 @@ def find_available_gpus_with_reason(
         gpu_scores,
         expected_memory_mb,
         gpu_memory_capacity_mb,
-        share_units,
         excluded_gpus,
     )
 
@@ -1046,7 +1053,6 @@ def _find_available_gpus_with_reason(
     gpu_scores: Optional[Dict[int, float]] = None,
     expected_memory_mb: Optional[int] = None,
     gpu_memory_capacity_mb: Optional[Dict[int, int]] = None,
-    share_units: int = 1,
     excluded_gpus: Optional[Sequence[int]] = None,
 ) -> Tuple[List[int], str]:
     policy_reason = booking_policy_conflict(config, start, end)
@@ -1067,14 +1073,12 @@ def _find_available_gpus_with_reason(
             start,
             end,
             mode,
-            config.max_shared_users,
             expected_memory_mb,
             gpu_memory_capacity_mb,
             config.shared_memory_reserve_mb,
-            share_units,
         )
         if ok:
-            pressure = _reservation_pressure_score_indexed(index, gpu, start, end, config.max_shared_users)
+            pressure = _reservation_pressure_score_indexed(index, gpu, start, end)
             score = float((gpu_scores or {}).get(gpu, 0.0)) + pressure
             available.append((priorities.get(gpu, 0), score, base_rank[gpu], gpu))
         else:
@@ -1117,7 +1121,6 @@ def find_earliest_slot(
     gpu_scores: Optional[Dict[int, float]] = None,
     expected_memory_mb: Optional[int] = None,
     gpu_memory_capacity_mb: Optional[Dict[int, int]] = None,
-    share_units: int = 1,
     excluded_gpus: Optional[Sequence[int]] = None,
     *,
     host_budget: Optional[dict] = None,
@@ -1179,7 +1182,6 @@ def find_earliest_slot(
             gpu_scores,
             expected_memory_mb,
             gpu_memory_capacity_mb,
-            share_units,
             excluded_gpus,
         )
         if len(gpus) == count:
@@ -1200,7 +1202,6 @@ def find_nearest_slot(
     gpu_scores: Optional[Dict[int, float]] = None,
     expected_memory_mb: Optional[int] = None,
     gpu_memory_capacity_mb: Optional[Dict[int, int]] = None,
-    share_units: int = 1,
     excluded_gpus: Optional[Sequence[int]] = None,
 ) -> Optional[Tuple[datetime, List[int]]]:
     validate_ledger_policy(ledger, config)
@@ -1257,7 +1258,6 @@ def find_nearest_slot(
             gpu_scores,
             expected_memory_mb,
             gpu_memory_capacity_mb,
-            share_units,
             excluded_gpus,
         )
         if len(gpus) == count:
@@ -1277,7 +1277,6 @@ def _gpus_at_start(
     gpu_scores: Optional[Dict[int, float]],
     expected_memory_mb: Optional[int],
     gpu_memory_capacity_mb: Optional[Dict[int, int]],
-    share_units: int,
     excluded_gpus: Optional[Sequence[int]],
 ) -> List[int]:
     end = start + duration
@@ -1294,11 +1293,9 @@ def _gpus_at_start(
                 start,
                 end,
                 mode,
-                config.max_shared_users,
                 expected_memory_mb,
                 gpu_memory_capacity_mb,
                 config.shared_memory_reserve_mb,
-                share_units,
             )
             if not ok:
                 return []
@@ -1315,7 +1312,6 @@ def _gpus_at_start(
         gpu_scores,
         expected_memory_mb,
         gpu_memory_capacity_mb,
-        share_units,
         excluded,
     )
     return gpus
@@ -1365,12 +1361,8 @@ def can_place_gpu(
     end: datetime,
     mode: str,
     uid: int,
-    max_shared_users: int,
-    share_units: int = 1,
 ) -> bool:
-    ok, _reason = availability_detail(
-        ledger, gpu, start, end, mode, uid, max_shared_users, share_units=share_units
-    )
+    ok, _reason = availability_detail(ledger, gpu, start, end, mode, uid)
     return ok
 
 
@@ -1381,11 +1373,9 @@ def availability_detail(
     end: datetime,
     mode: str,
     uid: int,
-    max_shared_users: int,
     expected_memory_mb: Optional[int] = None,
     gpu_memory_capacity_mb: Optional[Dict[int, int]] = None,
     shared_memory_reserve_mb: int = 0,
-    share_units: int = 1,
 ) -> Tuple[bool, str]:
     index = ReservationIndex.from_ledger(ledger, start)
     return _availability_detail_indexed(
@@ -1394,11 +1384,9 @@ def availability_detail(
         start,
         end,
         mode,
-        max_shared_users,
         expected_memory_mb,
         gpu_memory_capacity_mb,
         shared_memory_reserve_mb,
-        share_units,
     )
 
 
@@ -1408,28 +1396,34 @@ def _availability_detail_indexed(
     start: datetime,
     end: datetime,
     mode: str,
-    max_shared_users: int,
     expected_memory_mb: Optional[int] = None,
     gpu_memory_capacity_mb: Optional[Dict[int, int]] = None,
     shared_memory_reserve_mb: int = 0,
-    share_units: int = 1,
 ) -> Tuple[bool, str]:
+    """Whether ``mode`` can be booked directly on ``gpu`` for [start, end).
+
+    A GPU is held by one exclusive reservation or by any number of shared
+    ones. Shared bookings carry no slot limit; the only admission check beyond
+    exclusivity is the sum of explicitly declared memory.
+    """
     relevant = index.overlapping(gpu, start, end)
     if mode == MODE_EXCLUSIVE:
         if relevant:
             if any(item.mode == MODE_EXCLUSIVE for item in relevant):
                 return False, f"exclusive conflict on GPU {gpu}"
-            return False, f"GPU {gpu} already has shared reservations"
+            return False, (
+                f"GPU {gpu} already has shared reservations; "
+                "exclusive needs every sharer's consent (bk edit --exclusive)"
+            )
         return True, ""
     if mode != MODE_SHARED:
         return False, f"unsupported booking mode: {mode}"
-    try:
-        share_units = normalize_share_units(share_units, max_shared_users)
-    except (TypeError, ValueError) as exc:
-        return False, str(exc)
     if any(item.mode == MODE_EXCLUSIVE for item in relevant):
         return False, f"exclusive conflict on GPU {gpu}"
-
+    capacity = (gpu_memory_capacity_mb or {}).get(gpu)
+    if not capacity or expected_memory_mb is None:
+        return True, ""
+    usable = max(0, capacity - shared_memory_reserve_mb)
     points = {start, end}
     for item in relevant:
         points.add(max(start, item.start))
@@ -1438,28 +1432,26 @@ def _availability_detail_indexed(
     for left, right in zip(ordered, ordered[1:]):
         if left >= right:
             continue
-        used_units = _shared_capacity_units_in_spans(relevant, left, right, max_shared_users)
-        if used_units + share_units > max_shared_users:
+        committed = _declared_memory_in_spans(relevant, left, right)
+        if expected_memory_mb > usable or committed + expected_memory_mb > usable:
             return (
                 False,
-                f"shared capacity full on GPU {gpu} "
-                f"(request {share_units} slot(s), currently used {used_units}, "
-                f"projected {used_units + share_units}, maximum {max_shared_users})",
+                f"declared shared memory full on GPU {gpu} "
+                f"(need {expected_memory_mb}MiB, projected "
+                f"{committed + expected_memory_mb}/{usable}MiB)",
             )
-        capacity = (gpu_memory_capacity_mb or {}).get(gpu)
-        if capacity:
-            usable = max(0, capacity - shared_memory_reserve_mb)
-            requested = expected_memory_mb or inferred_share_memory_mb(
-                usable, max_shared_users, share_units
-            )
-            committed = _shared_memory_in_spans(relevant, left, right, usable, max_shared_users)
-            if requested > usable or committed + requested > usable:
-                return (
-                    False,
-                    f"shared memory full on GPU {gpu} "
-                    f"(need {requested}MiB, projected {committed + requested}/{usable}MiB)",
-                )
     return True, ""
+
+
+def exclusive_holders_on_gpu(
+    index: ReservationIndex, gpu: int, start: datetime, end: datetime
+) -> List[ReservationSpan]:
+    """Exclusive reservations that overlap [start, end) on ``gpu``."""
+    return [
+        item
+        for item in index.overlapping(gpu, start, end)
+        if item.mode == MODE_EXCLUSIVE
+    ]
 
 
 def shared_record_count_for_gpu(reservations: Sequence[dict], gpu: int, start: datetime, end: datetime) -> int:
@@ -1471,21 +1463,6 @@ def shared_record_count_for_gpu(reservations: Sequence[dict], gpu: int, start: d
         ],
         start,
         end,
-    )
-
-
-def shared_capacity_units_for_gpu(
-    reservations: Sequence[dict],
-    gpu: int,
-    start: datetime,
-    end: datetime,
-    max_shared_users: int,
-) -> int:
-    return _shared_capacity_units_in_segment(
-        [item for item in reservations if gpu in item.get("gpus", [])],
-        start,
-        end,
-        max_shared_users,
     )
 
 
@@ -1517,48 +1494,13 @@ def max_shared_record_count_for_reservation(reservations: Sequence[dict], reserv
     return peak
 
 
-def max_shared_capacity_units_for_reservation(
-    reservations: Sequence[dict], reservation: dict, max_shared_users: int
-) -> int:
-    if reservation.get("mode") != MODE_SHARED:
-        return 0
-    start = parse_iso(reservation["start_at"])
-    end = parse_iso(reservation["end_at"])
-    points = {start, end}
-    for item in reservations:
-        if item.get("mode") != MODE_SHARED:
-            continue
-        if not set(item.get("gpus", [])) & set(reservation.get("gpus", [])):
-            continue
-        item_start = parse_iso(item["start_at"])
-        item_end = parse_iso(item["end_at"])
-        if not _overlaps(start, end, item_start, item_end):
-            continue
-        points.add(max(start, item_start))
-        points.add(min(end, item_end))
-
-    peak = 0
-    ordered = sorted(points)
-    for left, right in zip(ordered, ordered[1:]):
-        if left >= right:
-            continue
-        for gpu in reservation.get("gpus", []):
-            peak = max(
-                peak,
-                shared_capacity_units_for_gpu(
-                    reservations, gpu, left, right, max_shared_users
-                ),
-            )
-    return peak
-
-
 def shared_memory_headroom_for_reservation(
     reservations: Sequence[dict],
     reservation: dict,
     gpu_memory_capacity_mb: Dict[int, int],
-    max_shared_users: int,
     shared_memory_reserve_mb: int = 0,
 ) -> Dict[int, int]:
+    """Usable memory left per GPU after every explicitly declared shared budget."""
     if reservation.get("mode") != MODE_SHARED:
         return {}
     start = parse_iso(reservation["start_at"])
@@ -1584,10 +1526,7 @@ def shared_memory_headroom_for_reservation(
         ordered = sorted(points)
         for left, right in zip(ordered, ordered[1:]):
             if left < right:
-                peak = max(
-                    peak,
-                    _shared_memory_in_segment(relevant, left, right, usable, max_shared_users),
-                )
+                peak = max(peak, _declared_memory_in_segment(relevant, left, right))
         result[int(gpu)] = max(0, usable - peak)
     return result
 
@@ -1602,26 +1541,8 @@ def _shared_record_count_in_segment(reservations: Sequence[dict], start: datetim
     return count
 
 
-def _shared_capacity_units_in_segment(
-    reservations: Sequence[dict],
-    start: datetime,
-    end: datetime,
-    max_shared_users: int,
-) -> int:
-    return sum(
-        reservation_share_units(item, max_shared_users)
-        for item in reservations
-        if item.get("mode") == MODE_SHARED
-        and _overlaps(start, end, parse_iso(item["start_at"]), parse_iso(item["end_at"]))
-    )
-
-
-def _shared_memory_in_segment(
-    reservations: Sequence[dict],
-    start: datetime,
-    end: datetime,
-    usable_memory_mb: int,
-    max_shared_users: int,
+def _declared_memory_in_segment(
+    reservations: Sequence[dict], start: datetime, end: datetime
 ) -> int:
     total = 0
     for item in reservations:
@@ -1629,66 +1550,25 @@ def _shared_memory_in_segment(
             continue
         if not _overlaps(start, end, parse_iso(item["start_at"]), parse_iso(item["end_at"])):
             continue
-        try:
-            default_memory = inferred_share_memory_mb(
-                usable_memory_mb,
-                max_shared_users,
-                reservation_share_units(item, max_shared_users),
-            )
-            expected = int(item.get("expected_memory_mb") or default_memory)
-        except (TypeError, ValueError):
-            expected = default_memory
-        total += max(1, expected)
+        total += _declared_memory(item)
     return total
 
 
-def _shared_record_count_in_spans(
-    reservations: Sequence[ReservationSpan],
-    start: datetime,
-    end: datetime,
+def _declared_memory_in_spans(
+    reservations: Sequence[ReservationSpan], start: datetime, end: datetime
 ) -> int:
     return sum(
-        1
+        _declared_memory(item.record)
         for item in reservations
         if item.mode == MODE_SHARED and _overlaps(start, end, item.start, item.end)
     )
 
 
-def _shared_capacity_units_in_spans(
-    reservations: Sequence[ReservationSpan],
-    start: datetime,
-    end: datetime,
-    max_shared_users: int,
-) -> int:
-    return sum(
-        reservation_share_units(item.record, max_shared_users)
-        for item in reservations
-        if item.mode == MODE_SHARED and _overlaps(start, end, item.start, item.end)
-    )
-
-
-def _shared_memory_in_spans(
-    reservations: Sequence[ReservationSpan],
-    start: datetime,
-    end: datetime,
-    usable_memory_mb: int,
-    max_shared_users: int,
-) -> int:
-    total = 0
-    for item in reservations:
-        if item.mode != MODE_SHARED or not _overlaps(start, end, item.start, item.end):
-            continue
-        try:
-            default_memory = inferred_share_memory_mb(
-                usable_memory_mb,
-                max_shared_users,
-                reservation_share_units(item.record, max_shared_users),
-            )
-            expected = int(item.record.get("expected_memory_mb") or default_memory)
-        except (TypeError, ValueError):
-            expected = default_memory
-        total += max(1, expected)
-    return total
+def _declared_memory(reservation: dict) -> int:
+    try:
+        return max(0, int(reservation.get("expected_memory_mb") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _find_exact_duplicate(
@@ -1700,7 +1580,6 @@ def _find_exact_duplicate(
     mode: str,
     expected_memory_mb: Optional[int],
     job_metadata: Optional[dict],
-    share_units: int,
     job_digest_aliases: Sequence[str] = (),
 ) -> Optional[dict]:
     normalized_gpus = sorted(gpus)
@@ -1715,7 +1594,6 @@ def _find_exact_duplicate(
             item,
             expected_memory_mb,
             job_metadata,
-            share_units,
             job_digest_aliases=job_digest_aliases,
         ):
             continue
@@ -1733,7 +1611,6 @@ def _find_auto_duplicate(
     mode: str,
     expected_memory_mb: Optional[int],
     job_metadata: Optional[dict],
-    share_units: int,
     job_digest_aliases: Sequence[str] = (),
 ) -> Optional[dict]:
     for item in list_active(ledger, start):
@@ -1747,7 +1624,6 @@ def _find_auto_duplicate(
             item,
             expected_memory_mb,
             job_metadata,
-            share_units,
             job_digest_aliases=job_digest_aliases,
         ):
             continue
@@ -1760,7 +1636,6 @@ def _same_request_metadata(
     reservation: dict,
     expected_memory_mb: Optional[int],
     job_metadata: Optional[dict],
-    share_units: int,
     *,
     job_digest_aliases: Sequence[str] = (),
 ) -> bool:
@@ -1771,13 +1646,6 @@ def _same_request_metadata(
         return False
     if normalized_stored_memory != expected_memory_mb:
         return False
-    if reservation.get("mode") == MODE_SHARED:
-        try:
-            stored_share_units = int(reservation.get("share_units", 1))
-        except (TypeError, ValueError):
-            return False
-        if stored_share_units != share_units:
-            return False
     job = reservation.get("job")
     if job_metadata is None:
         return not isinstance(job, dict)
@@ -1807,36 +1675,11 @@ def _find_reservation(ledger: dict, reservation_id: str) -> Optional[dict]:
     return None
 
 
-def find_policy_violations(ledger: dict, max_shared_users: int, now: Optional[datetime] = None) -> List[dict]:
+def find_policy_violations(ledger: dict, now: Optional[datetime] = None) -> List[dict]:
     active = list_active(ledger, now)
     issues: List[dict] = []
-    issues.extend(_find_invalid_share_unit_violations(active, max_shared_users))
     issues.extend(_find_exclusive_overlap_violations(active))
-    issues.extend(_find_shared_capacity_violations(active, max_shared_users))
     return sorted(issues, key=lambda item: (item.get("start_at", ""), item.get("gpu", -1), item.get("type", "")))
-
-
-def _find_invalid_share_unit_violations(
-    active: Sequence[dict], max_shared_users: int
-) -> List[dict]:
-    issues = []
-    for item in active:
-        if item.get("mode") != MODE_SHARED or "share_units" not in item:
-            continue
-        try:
-            normalize_share_units(item.get("share_units"), max_shared_users)
-        except (TypeError, ValueError) as exc:
-            issues.append(
-                {
-                    "type": "invalid-share-units",
-                    "reservation_id": item.get("id"),
-                    "share_units": item.get("share_units"),
-                    "start_at": item.get("start_at"),
-                    "end_at": item.get("end_at"),
-                    "message": str(exc),
-                }
-            )
-    return issues
 
 
 def _find_exclusive_overlap_violations(active: Sequence[dict]) -> List[dict]:
@@ -1872,36 +1715,6 @@ def _find_exclusive_overlap_violations(active: Sequence[dict]) -> List[dict]:
     return issues
 
 
-def _find_shared_capacity_violations(active: Sequence[dict], max_shared_users: int) -> List[dict]:
-    issues: List[dict] = []
-    gpus = sorted({gpu for item in active for gpu in item.get("gpus", [])})
-    for gpu in gpus:
-        shared = [item for item in active if item.get("mode") == MODE_SHARED and gpu in item.get("gpus", [])]
-        points = sorted({parse_iso(item["start_at"]) for item in shared} | {parse_iso(item["end_at"]) for item in shared})
-        for left, right in zip(points, points[1:]):
-            if left >= right:
-                continue
-            overlapping = [item for item in shared if _overlaps(left, right, parse_iso(item["start_at"]), parse_iso(item["end_at"]))]
-            used_units = sum(
-                reservation_share_units(item, max_shared_users) for item in overlapping
-            )
-            if used_units <= max_shared_users:
-                continue
-            issues.append(
-                {
-                    "type": "shared-capacity",
-                    "gpu": gpu,
-                    "count": len(overlapping),
-                    "used_units": used_units,
-                    "limit": max_shared_users,
-                    "reservation_ids": [item.get("id") for item in overlapping],
-                    "start_at": to_iso(left),
-                    "end_at": to_iso(right),
-                }
-            )
-    return issues
-
-
 def _expire_old_reservations(ledger: dict, now: datetime) -> bool:
     changed = False
     for reservation in ledger.get("reservations", []):
@@ -1924,7 +1737,10 @@ def _expire_old_reservations(ledger: dict, now: datetime) -> bool:
 
 
 def _maintain_ledger(ledger: dict, now: datetime, retention_days: int) -> bool:
+    from . import share_requests
+
     changed = _expire_old_reservations(ledger, now)
+    changed = share_requests.maintain_requests(ledger, now, retention_days) or changed
     if retention_days <= 0:
         return changed
     cutoff = now - timedelta(days=retention_days)
@@ -2055,17 +1871,6 @@ def _normalize_expected_memory(value: Optional[int]) -> Optional[int]:
     return parsed
 
 
-def _request_share_units(mode: str, value: Optional[int], capacity_units: int) -> int:
-    if mode == MODE_EXCLUSIVE:
-        if value is not None:
-            raise BookingError("shared slots apply only to shared reservations")
-        return capacity_units
-    try:
-        return normalize_share_units(value, capacity_units)
-    except (TypeError, ValueError) as exc:
-        raise BookingError(str(exc)) from exc
-
-
 def _normalize_job_metadata(
     spec_id: Optional[str],
     digest: Optional[str],
@@ -2137,7 +1942,6 @@ def _create_operation_signature(
     preferred_gpus: Optional[Sequence[int]],
     expected_memory_mb: Optional[int],
     job_metadata: Optional[dict],
-    share_units: int,
     excluded_gpus: Sequence[int],
 ) -> str:
     return _operation_signature(
@@ -2152,7 +1956,6 @@ def _create_operation_signature(
             else None,
             "allow_queue": request.allow_queue,
             "expected_memory_mb": expected_memory_mb,
-            "share_units": share_units if request.mode == MODE_SHARED else None,
             "excluded_gpus": list(excluded_gpus),
             "job_summary": job_metadata.get("summary")
             if job_metadata is not None
@@ -2186,8 +1989,6 @@ def _edit_operation_signature(request: EditRequest) -> str:
             "allow_queue": request.allow_queue,
             "expected_memory_mb": request.expected_memory_mb,
             "update_expected_memory": request.update_expected_memory,
-            "share_units": request.share_units,
-            "update_share_units": request.update_share_units,
             **{
                 key: value
                 for key, value in (
@@ -2249,7 +2050,6 @@ def _reservation_pressure_score_indexed(
     gpu: int,
     start: datetime,
     end: datetime,
-    max_shared_users: int,
 ) -> float:
     duration = max(1.0, (end - start).total_seconds())
     overlap_total = 0.0
@@ -2257,8 +2057,8 @@ def _reservation_pressure_score_indexed(
         if item.mode != MODE_SHARED:
             continue
         overlap = max(0.0, (min(end, item.end) - max(start, item.start)).total_seconds())
-        overlap_total += overlap * reservation_share_units(item.record, max_shared_users)
-    return round(100.0 * overlap_total / duration / max(1, max_shared_users), 3)
+        overlap_total += overlap
+    return round(100.0 * overlap_total / duration, 3)
 
 
 def reservation_pressure_score(
@@ -2266,9 +2066,8 @@ def reservation_pressure_score(
     gpu: int,
     start: datetime,
     end: datetime,
-    max_shared_users: int,
 ) -> float:
-    return reservation_pressure_scores(ledger, [gpu], start, end, max_shared_users)[gpu]
+    return reservation_pressure_scores(ledger, [gpu], start, end)[gpu]
 
 
 def reservation_pressure_scores(
@@ -2276,11 +2075,10 @@ def reservation_pressure_scores(
     gpus: Sequence[int],
     start: datetime,
     end: datetime,
-    max_shared_users: int,
 ) -> Dict[int, float]:
     index = ReservationIndex.from_ledger(ledger, start)
     return {
-        gpu: _reservation_pressure_score_indexed(index, gpu, start, end, max_shared_users)
+        gpu: _reservation_pressure_score_indexed(index, gpu, start, end)
         for gpu in gpus
     }
 
@@ -2356,11 +2154,9 @@ def _availability_failure_message(
                 end,
                 request.mode,
                 request.actor.uid,
-                config.max_shared_users,
                 request.expected_memory_mb,
                 request.gpu_memory_capacity_mb,
                 config.shared_memory_reserve_mb,
-                request.share_units or 1,
             )
             if not ok:
                 reasons.append(reason)
@@ -2378,7 +2174,6 @@ def _availability_failure_message(
             request.gpu_scores,
             request.expected_memory_mb,
             request.gpu_memory_capacity_mb,
-            request.share_units or 1,
             request.excluded_gpus,
         )
         reason = reason or "not enough GPUs available for this request"
@@ -2411,7 +2206,6 @@ def _nearest_available_hint(
         request.gpu_scores,
         request.expected_memory_mb,
         request.gpu_memory_capacity_mb,
-        request.share_units or 1,
         request.excluded_gpus,
         now=now,
     )
@@ -2453,7 +2247,6 @@ def _log_item(
         "op_id": operation_id or reservation.get("op_id"),
         "gpus": reservation.get("gpus", []),
         "mode": reservation.get("mode"),
-        "share_units": reservation.get("share_units"),
         "start_at": reservation.get("start_at"),
         "end_at": reservation.get("end_at"),
         "result": result,

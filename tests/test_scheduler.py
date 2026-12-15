@@ -21,7 +21,7 @@ from bk.scheduler import (
     find_earliest_slot,
 )
 from bk.storage import LedgerStore
-from bk.timeparse import parse_iso, utc_now
+from bk.timeparse import parse_iso, to_iso, utc_now
 
 
 def ceil_5m(value):
@@ -50,7 +50,7 @@ class SchedulerModeTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.config = Config(data_dir=Path(self.tmp.name), gpu_count=1, max_shared_users=2)
+        self.config = Config(data_dir=Path(self.tmp.name), gpu_count=1)
         self.store = LedgerStore(self.config.data_dir)
         self.start = ceil_5m(utc_now() + timedelta(days=1))
 
@@ -68,7 +68,6 @@ class SchedulerModeTests(unittest.TestCase):
         preferred_gpus=None,
         allow_queue=False,
         op_id=None,
-        share_units=None,
         excluded_gpus=None,
     ):
         return BookingRequest(
@@ -80,7 +79,6 @@ class SchedulerModeTests(unittest.TestCase):
             preferred_gpus=preferred_gpus,
             allow_queue=allow_queue,
             op_id=op_id,
-            share_units=share_units,
             excluded_gpus=excluded_gpus,
         )
 
@@ -213,23 +211,35 @@ class SchedulerModeTests(unittest.TestCase):
                 replace(first, excluded_gpus=[1]),
             )
 
-    def test_shared_allows_configured_number_of_users(self):
-        first = add_booking(self.store, self.config, self.request(1001, MODE_SHARED))
-        second = add_booking(self.store, self.config, self.request(1002, MODE_SHARED))
+    def test_shared_users_on_one_gpu_are_unlimited(self):
+        results = [
+            add_booking(self.store, self.config, self.request(1001 + n, MODE_SHARED))
+            for n in range(5)
+        ]
 
-        self.assertTrue(first.created)
-        self.assertTrue(second.created)
-        self.assertEqual(first.reservation["gpus"], [0])
-        self.assertEqual(second.reservation["gpus"], [0])
+        for result in results:
+            self.assertTrue(result.created)
+            self.assertEqual(result.reservation["gpus"], [0])
+            self.assertEqual(result.reservation["start_at"], to_iso(self.start))
 
-        with self.assertRaises(BookingError):
-            add_booking(self.store, self.config, self.request(1003, MODE_SHARED))
-
-    def test_exclusive_blocks_shared_overlap(self):
+    def test_shared_over_exclusive_files_a_request_instead_of_booking(self):
         add_booking(self.store, self.config, self.request(1001, MODE_EXCLUSIVE))
 
-        with self.assertRaises(BookingError):
-            add_booking(self.store, self.config, self.request(1002, MODE_SHARED))
+        result = add_booking(self.store, self.config, self.request(1002, MODE_SHARED))
+
+        self.assertFalse(result.created)
+        self.assertIsNotNone(result.request)
+        self.assertEqual(len(self.store.load()["reservations"]), 1)
+
+    def test_shared_over_exclusive_with_queue_waits_for_the_exclusive_end(self):
+        first = add_booking(self.store, self.config, self.request(1001, MODE_EXCLUSIVE))
+
+        result = add_booking(
+            self.store, self.config, self.request(1002, MODE_SHARED, allow_queue=True)
+        )
+
+        self.assertTrue(result.queued)
+        self.assertEqual(result.reservation["start_at"], first.reservation["end_at"])
 
     def test_shared_blocks_later_exclusive_overlap(self):
         add_booking(self.store, self.config, self.request(1001, MODE_SHARED))
@@ -342,31 +352,6 @@ class SchedulerModeTests(unittest.TestCase):
         self.assertTrue(first.created)
         self.assertFalse(retried.created)
         self.assertEqual(first.reservation["id"], retried.reservation["id"])
-
-    def test_operation_id_signature_includes_share_units(self):
-        config = replace(self.config, max_shared_users=4)
-        add_booking(
-            self.store,
-            config,
-            self.request(
-                1001,
-                MODE_SHARED,
-                op_id="agent-share-create",
-                share_units=1,
-            ),
-        )
-
-        with self.assertRaisesRegex(BookingError, "different write"):
-            add_booking(
-                self.store,
-                config,
-                self.request(
-                    1001,
-                    MODE_SHARED,
-                    op_id="agent-share-create",
-                    share_units=2,
-                ),
-            )
 
     def _immediate(self, now, duration_seconds, **kwargs):
         floored = datetime.fromtimestamp(int(now.timestamp()) // 300 * 300, now.tzinfo)
@@ -556,14 +541,9 @@ class SchedulerModeTests(unittest.TestCase):
                 ),
             )
 
-    def test_same_uid_shared_records_overlap_until_capacity_is_full(self):
+    def test_same_uid_shared_records_overlap(self):
         first = add_booking(self.store, self.config, self.request(1001, MODE_SHARED, allow_queue=True))
         second = add_booking(
-            self.store,
-            self.config,
-            self.request(1001, MODE_SHARED, allow_queue=True),
-        )
-        third = add_booking(
             self.store,
             self.config,
             self.request(1001, MODE_SHARED, allow_queue=True),
@@ -573,119 +553,9 @@ class SchedulerModeTests(unittest.TestCase):
         self.assertTrue(second.created)
         self.assertFalse(second.queued)
         self.assertEqual(parse_iso(second.reservation["start_at"]), parse_iso(first.reservation["start_at"]))
-        self.assertTrue(third.queued)
-        self.assertEqual(parse_iso(third.reservation["start_at"]), parse_iso(first.reservation["end_at"]))
-
-    def test_shared_capacity_counts_records_not_distinct_uids(self):
-        add_booking(self.store, self.config, self.request(1001, MODE_SHARED, allow_queue=True))
-        add_booking(self.store, self.config, self.request(1001, MODE_SHARED, allow_queue=True))
-        third = add_booking(self.store, self.config, self.request(1002, MODE_SHARED, allow_queue=True))
-
-        self.assertTrue(third.queued)
-        self.assertEqual(parse_iso(third.reservation["start_at"]), self.start + timedelta(hours=1))
-
-    def test_weighted_share_leaves_only_the_remaining_capacity(self):
-        config = replace(self.config, max_shared_users=4)
-        first = add_booking(
-            self.store,
-            config,
-            self.request(1001, MODE_SHARED, allow_queue=True, share_units=3),
-        )
-        second = add_booking(
-            self.store,
-            config,
-            self.request(1002, MODE_SHARED, allow_queue=True),
-        )
-        third = add_booking(
-            self.store,
-            config,
-            self.request(1003, MODE_SHARED, allow_queue=True),
-        )
-
-        self.assertEqual(first.reservation["share_units"], 3)
-        self.assertFalse(second.queued)
-        self.assertEqual(second.reservation["share_units"], 1)
-        self.assertTrue(third.queued)
-        self.assertEqual(parse_iso(third.reservation["start_at"]), self.start + timedelta(hours=1))
-
-    def test_legacy_record_without_share_units_counts_as_one(self):
-        config = replace(self.config, max_shared_users=4)
-        legacy = add_booking(self.store, config, self.request(1001, MODE_SHARED)).reservation
-
-        def remove_new_field(ledger):
-            ledger["reservations"][0].pop("share_units")
-            return ledger, None, [], True
-
-        self.store.transaction(remove_new_field)
-        weighted = add_booking(
-            self.store,
-            config,
-            self.request(1002, MODE_SHARED, share_units=3),
-        )
-
-        self.assertTrue(weighted.created)
-        self.assertNotIn("share_units", next(item for item in self.store.load()["reservations"] if item["id"] == legacy["id"]))
-        with self.assertRaisesRegex(BookingError, "shared capacity full"):
-            add_booking(self.store, config, self.request(1003, MODE_SHARED))
-
-    def test_editing_share_units_rechecks_overlapping_capacity(self):
-        config = replace(self.config, max_shared_users=4)
-        mine = add_booking(self.store, config, self.request(1001, MODE_SHARED)).reservation
-        add_booking(
-            self.store,
-            config,
-            self.request(1002, MODE_SHARED, share_units=2),
-        )
-
-        with self.assertRaisesRegex(BookingError, "shared capacity full"):
-            edit_booking(
-                self.store,
-                config,
-                EditRequest(
-                    actor=Actor(1001, "user1001"),
-                    reservation_id=mine["id"],
-                    share_units=3,
-                    update_share_units=True,
-                ),
-            )
-
-        stored = next(item for item in self.store.load()["reservations"] if item["id"] == mine["id"])
-        self.assertEqual(stored["share_units"], 1)
-
-    def test_explicit_memory_is_not_multiplied_by_share_units(self):
-        config = replace(self.config, max_shared_users=4)
-        capacities = {0: 24 * 1024}
-        add_booking(
-            self.store,
-            config,
-            replace(
-                self.request(1001, MODE_SHARED, share_units=3),
-                expected_memory_mb=4 * 1024,
-                gpu_memory_capacity_mb=capacities,
-            ),
-        )
-        second = add_booking(
-            self.store,
-            config,
-            replace(
-                self.request(1002, MODE_SHARED),
-                expected_memory_mb=4 * 1024,
-                gpu_memory_capacity_mb=capacities,
-            ),
-        )
-
-        self.assertTrue(second.created)
-
-    def test_third_shared_user_queues_after_shared_capacity_frees(self):
-        add_booking(self.store, self.config, self.request(1001, MODE_SHARED, allow_queue=True))
-        add_booking(self.store, self.config, self.request(1002, MODE_SHARED, allow_queue=True))
-        third = add_booking(self.store, self.config, self.request(1003, MODE_SHARED, allow_queue=True))
-
-        self.assertTrue(third.queued)
-        self.assertEqual(parse_iso(third.reservation["start_at"]), self.start + timedelta(hours=1))
 
     def test_exclusive_request_queues_until_all_requested_gpus_are_free(self):
-        config = Config(data_dir=Path(self.tmp.name), gpu_count=2, max_shared_users=2)
+        config = Config(data_dir=Path(self.tmp.name), gpu_count=2)
         store = LedgerStore(config.data_dir)
         add_booking(store, config, self.request(1001, MODE_SHARED, preferred_gpus=[0]))
         add_booking(store, config, self.request(1002, MODE_SHARED, preferred_gpus=[1]))
@@ -730,14 +600,14 @@ class SchedulerModeTests(unittest.TestCase):
                     duration_seconds=30 * 60,
                 ),
             )
-            with self.assertRaisesRegex(BookingError, "elapsed time, GPUs, mode"):
+            with self.assertRaisesRegex(BookingError, "elapsed time, GPUs, and memory"):
                 edit_booking(
                     self.store,
                     self.config,
                     EditRequest(
                         actor=actor,
                         reservation_id=created.reservation["id"],
-                        mode=MODE_EXCLUSIVE,
+                        start_at=self.start + timedelta(minutes=10),
                         duration_seconds=25 * 60,
                     ),
                 )
@@ -881,7 +751,7 @@ class SchedulerModeTests(unittest.TestCase):
                 self.assertEqual(self.store.load(), before)
 
     def test_preferred_gpu_queues_on_that_gpu_while_auto_can_choose_another(self):
-        config = Config(data_dir=Path(self.tmp.name), gpu_count=2, max_shared_users=2)
+        config = Config(data_dir=Path(self.tmp.name), gpu_count=2)
         store = LedgerStore(config.data_dir)
         first = add_booking(store, config, self.request(1001, MODE_EXCLUSIVE, preferred_gpus=[0]))
 
@@ -909,7 +779,7 @@ class SchedulerModeTests(unittest.TestCase):
         self.assertEqual(parse_iso(preferred.reservation["start_at"]), parse_iso(first.reservation["end_at"]))
 
     def test_auto_shared_prefers_gpu_without_existing_shared_load(self):
-        config = Config(data_dir=Path(self.tmp.name), gpu_count=2, max_shared_users=2)
+        config = Config(data_dir=Path(self.tmp.name), gpu_count=2)
         store = LedgerStore(config.data_dir)
         add_booking(store, config, self.request(1001, MODE_SHARED, preferred_gpus=[0]))
 
@@ -957,26 +827,25 @@ class SchedulerModeTests(unittest.TestCase):
                 ),
             )
 
-    def test_undeclared_shared_memory_uses_equal_share_assumption(self):
+    def test_undeclared_shared_memory_is_not_counted(self):
         capacities = {0: 24 * 1024}
-        first_request = self.request(1001, MODE_SHARED)
         add_booking(
             self.store,
             self.config,
-            replace(first_request, gpu_memory_capacity_mb=capacities),
+            replace(self.request(1001, MODE_SHARED), gpu_memory_capacity_mb=capacities),
         )
 
-        with self.assertRaisesRegex(BookingError, "shared memory full"):
-            second_request = self.request(1002, MODE_SHARED)
-            add_booking(
-                self.store,
-                self.config,
-                replace(
-                    second_request,
-                    expected_memory_mb=16 * 1024,
-                    gpu_memory_capacity_mb=capacities,
-                ),
-            )
+        second = add_booking(
+            self.store,
+            self.config,
+            replace(
+                self.request(1002, MODE_SHARED),
+                expected_memory_mb=16 * 1024,
+                gpu_memory_capacity_mb=capacities,
+            ),
+        )
+
+        self.assertTrue(second.created)
 
     def test_implicit_now_start_uses_the_current_five_minute_slot(self):
         now = self.start + timedelta(minutes=1, seconds=17)
@@ -1110,7 +979,6 @@ class SchedulerModeTests(unittest.TestCase):
         config = Config(
             data_dir=Path(self.tmp.name),
             gpu_count=1,
-            max_shared_users=2,
             slot_minutes=10,
         )
         now = datetime(2030, 1, 1, 12, 47, 23, tzinfo=self.start.tzinfo)

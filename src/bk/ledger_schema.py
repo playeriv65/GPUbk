@@ -8,6 +8,9 @@ from .config import MAX_ANNOUNCEMENT_HISTORY, MAX_GPU_COUNT, MAX_UID
 from .models import (
     MODE_EXCLUSIVE,
     MODE_SHARED,
+    REQUEST_EXCLUSIVE,
+    REQUEST_SHARE,
+    REQUEST_STATUSES,
     STATUS_ACTIVE,
     STATUS_CANCELLED,
     STATUS_EXPIRED,
@@ -20,13 +23,55 @@ MAX_USERNAME_LENGTH = 256
 MAX_LABEL_LENGTH = 100
 MAX_EDIT_OPERATIONS_PER_RESERVATION = 256
 MAX_NOTIFICATIONS_PER_RESERVATION = 128
+MAX_SHARE_REQUESTS = 4096
+MAX_REQUEST_PARTIES = 256
+LEDGER_VERSION = 2
+# Ledger policy keys of the removed share-slot model.
+REMOVED_POLICY_KEYS = ("max_shared_reservations_per_gpu", "require_shared_memory")
+
+
+def migrate_ledger_document(data: object) -> object:
+    """Upgrade a version 1 ledger to the current version in place.
+
+    Version 2 drops the share-slot model: ``share_units`` disappears from
+    reservations and edit history, the slot-sizing policy keys disappear from
+    the bound policy, and the share request list is added. Anything that is not
+    a version 1 document is returned untouched for the validator to judge.
+    """
+    if not isinstance(data, dict) or isinstance(data.get("version"), bool):
+        return data
+    if data.get("version") != 1:
+        return data
+    reservations = data.get("reservations")
+    if isinstance(reservations, list):
+        for reservation in reservations:
+            if not isinstance(reservation, dict):
+                continue
+            reservation.pop("share_units", None)
+            history = reservation.get("edit_operations")
+            if not isinstance(history, list):
+                continue
+            for item in history:
+                if not isinstance(item, dict):
+                    continue
+                for state_name in ("before", "after"):
+                    state = item.get(state_name)
+                    if isinstance(state, dict):
+                        state.pop("share_units", None)
+    policy = data.get("policy")
+    if isinstance(policy, dict):
+        for key in REMOVED_POLICY_KEYS:
+            policy.pop(key, None)
+    data.setdefault("share_requests", [])
+    data["version"] = LEDGER_VERSION
+    return data
 
 
 def validate_ledger_document(data: object) -> None:
     if not isinstance(data, dict):
         raise ValueError("ledger must be an object")
     version = data.get("version")
-    if isinstance(version, bool) or version != 1:
+    if isinstance(version, bool) or version != LEDGER_VERSION:
         raise ValueError("unsupported ledger version")
     reservations = data.get("reservations")
     if not isinstance(reservations, list):
@@ -40,6 +85,77 @@ def validate_ledger_document(data: object) -> None:
     seen_operations: set[tuple[int, str]] = set()
     for index, reservation in enumerate(reservations):
         _validate_reservation(reservation, index, seen_ids, seen_operations)
+    _validate_share_requests(data.get("share_requests"), seen_ids)
+
+
+def _validate_share_requests(value: object, reservation_ids: set[str]) -> None:
+    if not isinstance(value, list) or len(value) > MAX_SHARE_REQUESTS:
+        raise ValueError(
+            f"share_requests must be a list of at most {MAX_SHARE_REQUESTS} items"
+        )
+    seen: set[str] = set()
+    for index, item in enumerate(value):
+        path = f"share_requests[{index}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{path} must be an object")
+        request_id = _bounded_text(item.get("id"), f"{path}.id", MAX_RESERVATION_ID_LENGTH)
+        if request_id in seen or request_id in reservation_ids:
+            raise ValueError(f"{path}.id is duplicated")
+        seen.add(request_id)
+        if item.get("kind") not in {REQUEST_SHARE, REQUEST_EXCLUSIVE}:
+            raise ValueError(f"{path}.kind must be share or exclusive")
+        if item.get("status") not in REQUEST_STATUSES:
+            raise ValueError(f"{path}.status is unsupported")
+        _uid(item.get("requester_uid"), f"{path}.requester_uid")
+        _bounded_text(
+            item.get("requester_username"),
+            f"{path}.requester_username",
+            MAX_USERNAME_LENGTH,
+        )
+        gpus = item.get("gpus")
+        if not isinstance(gpus, list) or not gpus or len(gpus) > MAX_GPU_COUNT:
+            raise ValueError(f"{path}.gpus must be a non-empty GPU list")
+        for gpu in gpus:
+            if isinstance(gpu, bool) or not isinstance(gpu, int) or not 0 <= gpu < MAX_GPU_COUNT:
+                raise ValueError(f"{path}.gpus contains an invalid GPU")
+        start = _timestamp(item.get("start_at"), f"{path}.start_at")
+        end = _timestamp(item.get("end_at"), f"{path}.end_at")
+        if start >= end:
+            raise ValueError(f"{path}.end_at must be later than start_at")
+        for field in ("created_at", "expires_at"):
+            _timestamp(item.get(field), f"{path}.{field}")
+        if item.get("decided_at") is not None:
+            _timestamp(item["decided_at"], f"{path}.decided_at")
+        if item.get("reason") is not None:
+            _bounded_text(item["reason"], f"{path}.reason", 512)
+        targets = item.get("target_reservation_ids")
+        if (
+            not isinstance(targets, list)
+            or not targets
+            or len(targets) > MAX_REQUEST_PARTIES
+        ):
+            raise ValueError(f"{path}.target_reservation_ids must be a non-empty list")
+        for target in targets:
+            _bounded_text(target, f"{path}.target_reservation_ids[]", MAX_RESERVATION_ID_LENGTH)
+        for field in ("required_consenters", "consents"):
+            parties = item.get(field)
+            if not isinstance(parties, list) or len(parties) > MAX_REQUEST_PARTIES:
+                raise ValueError(f"{path}.{field} must be a list")
+            for party in parties:
+                if not isinstance(party, dict):
+                    raise ValueError(f"{path}.{field} entries must be objects")
+                _uid(party.get("uid"), f"{path}.{field}[].uid")
+                _bounded_text(
+                    party.get("username"),
+                    f"{path}.{field}[].username",
+                    MAX_USERNAME_LENGTH,
+                )
+                if party.get("at") is not None:
+                    _timestamp(party["at"], f"{path}.{field}[].at")
+        if not isinstance(item.get("snapshot"), dict):
+            raise ValueError(f"{path}.snapshot must be an object")
+        if not isinstance(item.get("reservation"), dict):
+            raise ValueError(f"{path}.reservation must be an object")
 
 
 def _validate_reservation(
@@ -190,7 +306,6 @@ def _validate_edit_state(value: object, path: str) -> None:
         value.get("expected_memory_mb"),
         f"{path}.expected_memory_mb",
     )
-    _optional_positive_integer(value.get("share_units"), f"{path}.share_units")
 
 
 def _validate_cancel_operation(
@@ -211,7 +326,7 @@ def _validate_cancel_operation(
         _uid(value["actor_uid"], f"{path}.actor_uid")
     if value.get("actor_username") is not None:
         _bounded_text(value["actor_username"], f"{path}.actor_username", MAX_USERNAME_LENGTH)
-    if value.get("kind") is not None and value["kind"] not in {"owner", "administrator"}:
+    if value.get("kind") is not None and value["kind"] not in {"owner", "administrator", "released"}:
         raise ValueError(f"{path}.kind is unsupported")
     if value.get("reason") is not None:
         _bounded_text(value["reason"], f"{path}.reason", 512)

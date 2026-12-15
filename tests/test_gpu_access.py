@@ -196,7 +196,7 @@ class BrokerBookingTests(unittest.TestCase):
         self.host = FakeHost(root)
         self.host.dropin(RESTRICTED_UID, DROPIN)
         self.config = Config(
-            data_dir=root / "data", gpu_count=4, max_shared_users=1, gpu_access_roots=self.host.roots
+            data_dir=root / "data", gpu_count=4, gpu_access_roots=self.host.roots
         )
         self.store = LedgerStore(self.config.data_dir)
         self.start = ceil_5m(utc_now() + timedelta(days=1))

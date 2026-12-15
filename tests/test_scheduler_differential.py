@@ -28,7 +28,7 @@ def _overlaps(start_a, end_a, start_b, end_b):
     return start_a < end_b and start_b < end_a
 
 
-def _gpu_available(records, gpu, start, end, mode, capacity, requested_units):
+def _gpu_available(records, gpu, start, end, mode):
     overlapping = [
         record
         for record in records
@@ -37,24 +37,7 @@ def _gpu_available(records, gpu, start, end, mode, capacity, requested_units):
     ]
     if mode == MODE_EXCLUSIVE:
         return not overlapping
-    if any(record["mode"] == MODE_EXCLUSIVE for record in overlapping):
-        return False
-
-    points = {start, end}
-    for record in overlapping:
-        points.add(max(start, record["_start"]))
-        points.add(min(end, record["_end"]))
-    ordered = sorted(points)
-    for left, right in zip(ordered, ordered[1:]):
-        used = sum(
-            int(record.get("share_units", 1))
-            for record in overlapping
-            if record["mode"] == MODE_SHARED
-            and _overlaps(left, right, record["_start"], record["_end"])
-        )
-        if used + requested_units > capacity:
-            return False
-    return True
+    return all(record["mode"] != MODE_EXCLUSIVE for record in overlapping)
 
 
 def _oracle_end(candidate, duration, step):
@@ -64,7 +47,7 @@ def _oracle_end(candidate, duration, step):
     return _aligned(NOW + duration, step)
 
 
-def _oracle_start(records, config, count, earliest, duration, mode, preferred, units):
+def _oracle_start(records, config, count, earliest, duration, mode, preferred):
     records = [record for record in records if record["_end"] > NOW]
     step = config.slot_seconds
     candidate = (
@@ -85,8 +68,6 @@ def _oracle_start(records, config, count, earliest, duration, mode, preferred, u
                 candidate,
                 end,
                 mode,
-                config.max_shared_users,
-                units,
             )
         ]
         if preferred is not None:
@@ -105,11 +86,9 @@ class SchedulerDifferentialTests(unittest.TestCase):
 
         for case in range(2500):
             gpu_count = rng.randint(1, 4)
-            capacity = rng.randint(1, 4)
             config = Config(
                 data_dir=Path("/tmp/gpubk-scheduler-differential"),
                 gpu_count=gpu_count,
-                max_shared_users=capacity,
                 queue_search_hours=2,
                 slot_minutes=rng.choice(slot_options),
             )
@@ -134,11 +113,6 @@ class SchedulerDifferentialTests(unittest.TestCase):
                     "start_at": start.isoformat(),
                     "end_at": end.isoformat(),
                     "status": "active",
-                    "share_units": (
-                        capacity
-                        if record_mode == MODE_EXCLUSIVE
-                        else rng.randint(1, capacity)
-                    ),
                     "_start": start,
                     "_end": end,
                 }
@@ -149,7 +123,6 @@ class SchedulerDifferentialTests(unittest.TestCase):
 
             count = rng.randint(1, gpu_count)
             mode = MODE_EXCLUSIVE if rng.random() < 0.3 else MODE_SHARED
-            units = capacity if mode == MODE_EXCLUSIVE else rng.randint(1, capacity)
             earliest = BASE + timedelta(
                 minutes=rng.randint(-2, 35),
                 seconds=rng.choice((0, 17, 59)),
@@ -169,7 +142,6 @@ class SchedulerDifferentialTests(unittest.TestCase):
                 duration,
                 mode,
                 preferred,
-                units,
             )
 
             with mock.patch("bk.scheduler.utc_now", return_value=NOW):
@@ -183,12 +155,11 @@ class SchedulerDifferentialTests(unittest.TestCase):
                     2000,
                     preferred,
                     True,
-                    share_units=units,
                 )
 
             message = (
                 f"case={case} slot={config.slot_minutes} GPUs={gpu_count} "
-                f"capacity={capacity} count={count} mode={mode} units={units} "
+                f"count={count} mode={mode} "
                 f"earliest={earliest.isoformat()} preferred={preferred}"
             )
             self.assertEqual(actual[0] if actual else None, expected, message)
@@ -201,8 +172,6 @@ class SchedulerDifferentialTests(unittest.TestCase):
                             actual[0],
                             _oracle_end(actual[0], duration, config.slot_seconds),
                             mode,
-                            capacity,
-                            units,
                         )
                         for gpu in actual[1]
                     ),

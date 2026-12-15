@@ -191,8 +191,6 @@ class AdminInitTests(unittest.TestCase):
             "access": "all",
             "gpu_count": 8,
             "slot_minutes": 5,
-            "max_shared_users": 2,
-            "require_shared_memory": True,
             "service": identity,
             "group_name": None,
             "broker_gid": None,
@@ -411,7 +409,7 @@ class AdminInitTests(unittest.TestCase):
             self.prepare_parents(root)
             original = self.plan(root)
             apply_admin_init(original, require_root=False)
-            changed = self.plan(root, max_shared_users=4)
+            changed = self.plan(root, slot_minutes=10)
 
             with self.assertRaisesRegex(BookingError, "configuration already exists"):
                 apply_admin_init(changed, require_root=False)
@@ -428,7 +426,7 @@ class AdminInitTests(unittest.TestCase):
             self.prepare_parents(root)
             original = self.plan(root)
             apply_admin_init(original, require_root=False)
-            changed = self.plan(root, max_shared_users=4)
+            changed = self.plan(root, slot_minutes=10)
 
             result = apply_admin_init(changed, force=True, require_root=False)
 
@@ -436,8 +434,8 @@ class AdminInitTests(unittest.TestCase):
             self.assertTrue(Path(result["config_backup"]).is_file())
             backup = json.loads(Path(result["config_backup"]).read_text(encoding="utf-8"))
             current = json.loads(changed.config_file.read_text(encoding="utf-8"))
-            self.assertEqual(backup["max_shared_users"], 2)
-            self.assertEqual(current["max_shared_users"], 4)
+            self.assertEqual(backup["slot_minutes"], 5)
+            self.assertEqual(current["slot_minutes"], 10)
 
     def test_repeated_force_keeps_the_first_tracked_backup(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -445,18 +443,18 @@ class AdminInitTests(unittest.TestCase):
             self.prepare_parents(root)
             original = self.plan(root)
             apply_admin_init(original, require_root=False)
-            first_change = self.plan(root, max_shared_users=4)
+            first_change = self.plan(root, slot_minutes=10)
             first = apply_admin_init(first_change, force=True, require_root=False)
             backup_path = Path(first["config_backup"])
-            second_change = self.plan(root, max_shared_users=3)
+            second_change = self.plan(root, slot_minutes=15)
 
             second = apply_admin_init(second_change, force=True, require_root=False)
 
             self.assertEqual(Path(second["config_backup"]), backup_path)
             backup = json.loads(backup_path.read_text(encoding="utf-8"))
             current = json.loads(second_change.config_file.read_text(encoding="utf-8"))
-            self.assertEqual(backup["max_shared_users"], 2)
-            self.assertEqual(current["max_shared_users"], 3)
+            self.assertEqual(backup["slot_minutes"], 5)
+            self.assertEqual(current["slot_minutes"], 15)
 
     def test_admin_dry_run_precedes_normal_config_loading(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -498,7 +496,8 @@ class AdminInitTests(unittest.TestCase):
             self.assertEqual(payload["access"]["mode"], "all")
             self.assertEqual(payload["disabled_gpus"], [7])
             self.assertEqual(payload["gpu_priority"], {"6": 10, "7": 20})
-            self.assertFalse(payload["require_shared_memory"])
+            self.assertNotIn("require_shared_memory", payload)
+            self.assertNotIn("max_shared_users", payload)
             self.assertEqual(payload["access"]["file_mode"], "0644")
             self.assertEqual(payload["access"]["dir_mode"], "0755")
             self.assertEqual(payload["access"]["socket_mode"], "0666")
@@ -696,9 +695,6 @@ class AdminInitTests(unittest.TestCase):
             desired_disabled_gpus=(7,),
             current_gpu_priority=(),
             desired_gpu_priority=((6, 10),),
-            current_require_shared_memory=True,
-            desired_require_shared_memory=False,
-            require_shared_memory_update=False,
             current_document={"gpu_count": 8},
             desired_document={
                 "gpu_count": 8,
@@ -733,7 +729,6 @@ class AdminInitTests(unittest.TestCase):
                     "7",
                     "--gpu-priority",
                     "6=10",
-                    "--allow-implicit-shared-memory",
                     "--yes",
                     "--json",
                 ]
@@ -743,9 +738,7 @@ class AdminInitTests(unittest.TestCase):
         payload = json.loads(output.getvalue())
         self.assertEqual(payload["status"], "updated")
         self.assertEqual(payload["inspection"]["status"], "planned")
-        self.assertFalse(
-            payload["inspection"]["desired"]["require_shared_memory"]
-        )
+        self.assertNotIn("require_shared_memory", payload["inspection"]["desired"])
         apply_policy.assert_called_once_with(policy)
 
     def test_gpu_policy_accepts_horizon_and_repeated_blackouts(self):
@@ -762,9 +755,6 @@ class AdminInitTests(unittest.TestCase):
             desired_disabled_gpus=(),
             current_gpu_priority=(),
             desired_gpu_priority=(),
-            current_require_shared_memory=False,
-            desired_require_shared_memory=False,
-            require_shared_memory_update=None,
             current_document={"gpu_count": 8},
             desired_document={
                 "gpu_count": 8,
@@ -914,9 +904,6 @@ class AdminInitTests(unittest.TestCase):
                 "7\n"
                 "5\n"
                 "0\n"
-                "4\n"
-                "maybe\n"
-                "yes\n"
             )
             output = StringIO()
             argv = [
@@ -942,8 +929,7 @@ class AdminInitTests(unittest.TestCase):
             self.assertIn("Please choose one of", text)
             self.assertIn("Please enter a whole number", text)
             self.assertIn("Invalid slice", text)
-            self.assertIn("Please answer y or n", text)
-            self.assertIn("sharing:    max 4 slots per GPU", text)
+            self.assertNotIn("sharing:", text)
             self.assertFalse((root / "shared").exists())
 
     def test_guided_install_dry_run_previews_services_without_writing(self):
@@ -1054,8 +1040,6 @@ class AdminInitTests(unittest.TestCase):
                 "broker_socket": str(root / "run" / "broker.sock"),
                 "gpu_count": 8,
                 "slot_minutes": 10,
-                "max_shared_users": 4,
-                "require_shared_memory": False,
                 "disabled_gpus": [7],
                 "gpu_priority": {"6": 10},
             }
@@ -1094,13 +1078,10 @@ class AdminInitTests(unittest.TestCase):
                         "8",
                         "--slot-minutes",
                         "10",
-                        "--max-shared-users",
-                        "4",
                         "--disabled-gpus",
                         "7",
                         "--gpu-priority",
                         "6=10",
-                        "--allow-implicit-shared-memory",
                     ]
                 )
 
@@ -1135,8 +1116,6 @@ class AdminInitTests(unittest.TestCase):
                 "broker_socket": str(root / "run" / "broker.sock"),
                 "gpu_count": 8,
                 "slot_minutes": 5,
-                "max_shared_users": 2,
-                "require_shared_memory": False,
             }
             with (
                 mock.patch("bk.admin.os.geteuid", return_value=0),
@@ -1148,7 +1127,7 @@ class AdminInitTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(
                     BookingError,
-                    "will not rewrite.*--max-shared-users",
+                    "will not rewrite.*--gpu-count",
                 ):
                     run_admin_cli(
                         [
@@ -1156,7 +1135,7 @@ class AdminInitTests(unittest.TestCase):
                             "--yes",
                             "--config-file",
                             str(config_file),
-                            "--max-shared-users",
+                            "--gpu-count",
                             "4",
                         ]
                     )
@@ -1179,8 +1158,6 @@ class AdminInitTests(unittest.TestCase):
                 "broker_socket": str(root / "run" / "broker.sock"),
                 "gpu_count": 8,
                 "slot_minutes": 5,
-                "max_shared_users": 2,
-                "require_shared_memory": False,
             }
             service_plan = mock.Mock()
             with (
@@ -1727,7 +1704,7 @@ class AdminInitTests(unittest.TestCase):
             self.prepare_parents(root)
             original = self.plan(root)
             apply_admin_init(original, require_root=False)
-            changed = self.plan(root, max_shared_users=4)
+            changed = self.plan(root, slot_minutes=10)
             write_file = admin_module._write_new_file
 
             def fail_new_config(path, payload, mode, *, replace):
@@ -1929,7 +1906,6 @@ class AdminInitTests(unittest.TestCase):
                 plan.config_file,
                 disabled_gpus="6,7",
                 gpu_priority="5=20,6=10",
-                require_shared_memory=False,
                 expected_owner=os.geteuid(),
             )
             result = apply_admin_gpu_policy(policy, require_root=False)
@@ -1941,21 +1917,53 @@ class AdminInitTests(unittest.TestCase):
             self.assertEqual(result["status"], "updated")
             self.assertEqual(after["disabled_gpus"], [6, 7])
             self.assertEqual(after["gpu_priority"], {"5": 20, "6": 10})
-            self.assertFalse(after["require_shared_memory"])
-            self.assertFalse(result["require_shared_memory"])
+            self.assertNotIn("require_shared_memory", after)
+            self.assertNotIn("require_shared_memory", result)
             self.assertEqual(after["data_dir"], before["data_dir"])
             self.assertEqual(
                 manifest["config_sha256"],
                 admin_module._sha256(plan.config_file.read_bytes()),
             )
             self.assertEqual(len(manifest["config_updates"]), 1)
-            self.assertIn(
-                "require_shared_memory",
+            self.assertEqual(
                 manifest["config_updates"][0]["fields"],
+                ["disabled_gpus", "gpu_priority"],
             )
             self.assertFalse(
                 (plan.config_file.parent / "config-update.json").exists()
             )
+
+    def test_gpu_policy_rewrite_drops_obsolete_share_slot_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.prepare_parents(root)
+            plan = self.plan(root)
+            apply_admin_init(plan, require_root=False)
+            document = json.loads(plan.config_file.read_text(encoding="utf-8"))
+            document["max_shared_users"] = 2
+            document["require_shared_memory"] = True
+            payload = admin_module._config_payload(document)
+            plan.config_file.write_bytes(payload)
+            manifest_path = plan.config_file.parent / "install.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["config_sha256"] = admin_module._sha256(payload)
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            policy = inspect_admin_gpu_policy(
+                plan.config_file,
+                disabled_gpus="7",
+                expected_owner=os.geteuid(),
+            )
+            self.assertEqual(
+                policy.removed_obsolete_keys,
+                ("max_shared_users", "require_shared_memory"),
+            )
+            apply_admin_gpu_policy(policy, require_root=False)
+
+            after = json.loads(plan.config_file.read_text(encoding="utf-8"))
+            self.assertNotIn("max_shared_users", after)
+            self.assertNotIn("require_shared_memory", after)
+            self.assertEqual(after["disabled_gpus"], [7])
 
     def test_gpu_policy_updates_monitor_cadence_through_the_manifest_path(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2029,9 +2037,6 @@ class AdminInitTests(unittest.TestCase):
             desired_disabled_gpus=(),
             current_gpu_priority=(),
             desired_gpu_priority=(),
-            current_require_shared_memory=False,
-            desired_require_shared_memory=False,
-            require_shared_memory_update=None,
             current_document={},
             desired_document={"monitor_interval_seconds": 60},
             blockers=(),
@@ -2190,8 +2195,6 @@ class AdminTransferTests(unittest.TestCase):
             access="all",
             gpu_count=8,
             slot_minutes=5,
-            max_shared_users=2,
-            require_shared_memory=True,
             service=identity,
             group_name=None,
             broker_gid=None,
@@ -2626,8 +2629,6 @@ class AdminRootLifecycleTests(unittest.TestCase):
                 access="all",
                 gpu_count=8,
                 slot_minutes=5,
-                max_shared_users=2,
-                require_shared_memory=True,
                 service=service,
                 group_name=None,
                 broker_gid=None,

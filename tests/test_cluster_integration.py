@@ -85,7 +85,6 @@ class ClusterProcessIntegrationTests(unittest.TestCase):
                 "BK_CLUSTER_DISABLE": "1",
                 "BK_DATA_DIR": str(self.root / node.name),
                 "BK_GPU_COUNT": "1",
-                "BK_MAX_SHARED_USERS": "2",
                 "XDG_STATE_HOME": str(self.root / node.name / "user-state"),
                 "GPUBK_TEST_NODE_ID": node.node_id,
                 "GPUBK_TEST_NODE_NAME": node.name,

@@ -39,7 +39,6 @@ class ClusterMcpBackend:
         exclude_gpus: Optional[List[int]] = None,
         model: Optional[str] = None,
         expected_memory: Optional[str] = None,
-        share: Optional[int] = None,
         queue: bool = False,
     ) -> dict:
         arguments = [
@@ -56,7 +55,6 @@ class ClusterMcpBackend:
             exclude_gpus=exclude_gpus,
             model=model,
             expected_memory=expected_memory,
-            share=share,
             queue=queue,
         )
         arguments.append("--json")
@@ -73,7 +71,6 @@ class ClusterMcpBackend:
         exclude_gpus: Optional[List[int]] = None,
         model: Optional[str] = None,
         expected_memory: Optional[str] = None,
-        share: Optional[int] = None,
         command: Optional[List[str]] = None,
         queue: bool = False,
     ) -> dict:
@@ -94,7 +91,6 @@ class ClusterMcpBackend:
             exclude_gpus=exclude_gpus,
             model=model,
             expected_memory=expected_memory,
-            share=share,
             queue=queue,
         )
         arguments.append("--json")
@@ -137,7 +133,6 @@ class ClusterMcpBackend:
         count: Optional[int] = None,
         expected_memory: Optional[str] = None,
         allow_queue: bool = False,
-        share: Optional[int] = None,
     ) -> dict:
         _require_qualified_reservation_id(reservation_id)
         _require_operation_id(operation_id)
@@ -152,7 +147,6 @@ class ClusterMcpBackend:
                 model,
                 count,
                 expected_memory,
-                share,
             )
         ):
             raise BookingError("cluster edit requires at least one changed field")
@@ -164,8 +158,7 @@ class ClusterMcpBackend:
             ("--count", str(count) if count is not None else None),
             ("--mode", _normalize_mode(mode) if mode is not None else None),
             ("--mem", expected_memory),
-            ("--share", str(share) if share is not None else None),
-        ):
+            ):
             if value is not None:
                 arguments += [flag, value]
         _append_gpu_options(arguments, gpus, exclude_gpus)
@@ -241,7 +234,6 @@ def _append_booking_options(
     exclude_gpus: Optional[List[int]],
     model: Optional[str],
     expected_memory: Optional[str],
-    share: Optional[int],
     queue: bool,
 ) -> None:
     if queue and start is not None:
@@ -252,7 +244,6 @@ def _append_booking_options(
         ("--start", start),
         ("--model", model),
         ("--mem", expected_memory),
-        ("--share", str(share) if share is not None else None),
     ):
         if value is not None:
             arguments += [flag, value]

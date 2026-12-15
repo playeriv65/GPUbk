@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from bk.config import Config
-from bk.models import Actor, BookingError, BookingRequest, EditRequest
+from bk.models import MODE_EXCLUSIVE, Actor, BookingError, BookingRequest, EditRequest
 from bk.scheduler import add_booking, edit_booking
 from bk.storage import FileLock, LedgerStore
 from bk.timeparse import parse_iso
@@ -34,7 +34,6 @@ def _concurrent_booking(data_dir, start_at, uid, result_queue):
     config = Config(
         data_dir=Path(data_dir),
         gpu_count=1,
-        max_shared_users=2,
         booking_horizon_days=3650,
     )
     store = LedgerStore(config.data_dir)
@@ -48,32 +47,7 @@ def _concurrent_booking(data_dir, start_at, uid, result_queue):
                 duration_seconds=30 * 60,
                 start_at=parse_iso(start_at),
                 preferred_gpus=[0],
-            ),
-        )
-        result_queue.put("ok")
-    except BookingError:
-        result_queue.put("conflict")
-
-
-def _concurrent_weighted_booking(data_dir, start_at, uid, result_queue):
-    config = Config(
-        data_dir=Path(data_dir),
-        gpu_count=1,
-        max_shared_users=4,
-        booking_horizon_days=3650,
-    )
-    store = LedgerStore(config.data_dir)
-    try:
-        add_booking(
-            store,
-            config,
-            BookingRequest(
-                actor=Actor(uid, f"user{uid}"),
-                count=1,
-                duration_seconds=30 * 60,
-                start_at=parse_iso(start_at),
-                preferred_gpus=[0],
-                share_units=3,
+                mode=MODE_EXCLUSIVE,
             ),
         )
         result_queue.put("ok")
@@ -85,7 +59,6 @@ def _concurrent_idempotent_edit(data_dir, reservation_id, result_queue):
     config = Config(
         data_dir=Path(data_dir),
         gpu_count=1,
-        max_shared_users=2,
         booking_horizon_days=3650,
     )
     store = LedgerStore(config.data_dir)
@@ -144,8 +117,39 @@ class LedgerStorageTests(unittest.TestCase):
             data_dir = Path(tmp) / "not-created"
             store = LedgerStore(data_dir)
 
-            self.assertEqual(store.load(), {"version": 1, "reservations": []})
+            self.assertEqual(store.load(), {"version": 2, "reservations": [], "share_requests": []})
             self.assertFalse(data_dir.exists())
+
+    def test_version_1_ledger_with_share_slots_loads_as_version_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = LedgerStore(Path(tmp))
+            store.ensure()
+            old = _reservation("11111111-1111-4111-8111-111111111111")
+            old["share_units"] = 2
+            old["label"] = "keep"
+            document = {
+                "version": 1,
+                "reservations": [old],
+                "policy": {
+                    "max_shared_reservations_per_gpu": 4,
+                    "require_shared_memory": True,
+                    "file_mode": "0600",
+                    "dir_mode": "0700",
+                },
+            }
+            store.ledger_path.write_text(json.dumps(document), encoding="utf-8")
+            store.ledger_path.chmod(0o600)
+
+            ledger = store.load()
+
+            self.assertEqual(ledger["version"], 2)
+            self.assertEqual(ledger["share_requests"], [])
+            self.assertEqual(
+                ledger["policy"], {"file_mode": "0600", "dir_mode": "0700"}
+            )
+            expected = _reservation("11111111-1111-4111-8111-111111111111")
+            expected["label"] = "keep"
+            self.assertEqual(ledger["reservations"], [expected])
 
     def test_symbolic_link_lock_is_rejected_before_mutation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,7 +188,7 @@ class LedgerStorageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = LedgerStore(Path(tmp))
             store.ledger_path.write_text(
-                json.dumps({"version": 1, "reservations": []}),
+                json.dumps({"version": 2, "reservations": [], "share_requests": []}),
                 encoding="utf-8",
             )
             store.ledger_path.chmod(0o644)
@@ -421,7 +425,7 @@ class LedgerStorageTests(unittest.TestCase):
 
             with mock.patch("bk.storage.os.fstat", side_effect=bad_regular_gid):
                 with self.assertRaisesRegex(PermissionError, "temporary file"):
-                    store._atomic_write_ledger({"version": 1, "reservations": []})
+                    store._atomic_write_ledger({"version": 2, "reservations": [], "share_requests": []})
 
             self.assertFalse(store.ledger_path.exists())
             self.assertEqual(list(data_dir.glob(".ledger.*.tmp")), [])
@@ -811,7 +815,7 @@ class LedgerStorageTests(unittest.TestCase):
             self.assertEqual(store.ledger_path.read_bytes(), original)
             self.assertTrue(backup.exists())
 
-    def test_cross_process_booking_transaction_never_oversells_shared_capacity(self):
+    def test_cross_process_booking_transaction_never_double_books_exclusive_gpu(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             start_at = "2030-01-01T00:00:00Z"
@@ -831,38 +835,12 @@ class LedgerStorageTests(unittest.TestCase):
                 self.assertEqual(process.exitcode, 0)
 
             outcomes = [results.get(timeout=1) for _process in processes]
-            self.assertEqual(outcomes.count("ok"), 2)
-            self.assertEqual(outcomes.count("conflict"), 6)
-            store = LedgerStore(data_dir)
-            self.assertEqual(len(store.load()["reservations"]), 2)
-            events = [json.loads(line) for line in store.log_path.read_text(encoding="utf-8").splitlines()]
-            self.assertEqual(len(events), 2)
-            self.assertEqual(len({item["event_id"] for item in events}), 2)
-
-    def test_cross_process_weighted_bookings_never_oversell_capacity_units(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp)
-            start_at = "2030-01-01T00:00:00Z"
-            context = multiprocessing.get_context("spawn")
-            results = context.Queue()
-            processes = [
-                context.Process(
-                    target=_concurrent_weighted_booking,
-                    args=(str(data_dir), start_at, 2000 + index, results),
-                )
-                for index in range(6)
-            ]
-            for process in processes:
-                process.start()
-            for process in processes:
-                process.join(timeout=10)
-                self.assertEqual(process.exitcode, 0)
-
-            outcomes = [results.get(timeout=1) for _process in processes]
             self.assertEqual(outcomes.count("ok"), 1)
-            self.assertEqual(outcomes.count("conflict"), 5)
-            ledger = LedgerStore(data_dir).load()
-            self.assertEqual(sum(item.get("share_units", 1) for item in ledger["reservations"]), 3)
+            self.assertEqual(outcomes.count("conflict"), 7)
+            store = LedgerStore(data_dir)
+            self.assertEqual(len(store.load()["reservations"]), 1)
+            events = [json.loads(line) for line in store.log_path.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(events), 1)
 
     def test_cross_process_agent_edit_is_applied_exactly_once(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -870,8 +848,7 @@ class LedgerStorageTests(unittest.TestCase):
             config = Config(
                 data_dir=data_dir,
                 gpu_count=1,
-                max_shared_users=2,
-                booking_horizon_days=3650,
+                        booking_horizon_days=3650,
             )
             store = LedgerStore(data_dir)
             created = add_booking(

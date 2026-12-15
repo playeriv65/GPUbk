@@ -62,7 +62,7 @@ class ModelFilterTests(unittest.TestCase):
         clock = mock.patch("bk.scheduler.utc_now", return_value=START - timedelta(days=1))
         clock.start()
         self.addCleanup(clock.stop)
-        self.config = Config(data_dir=self.root / "data", gpu_count=10, max_shared_users=2)
+        self.config = Config(data_dir=self.root / "data", gpu_count=10)
         self.store = LedgerStore(self.config.data_dir)
         self.actor = Actor(os.getuid() + 1, "user")
 
@@ -274,7 +274,6 @@ class ModelCliTests(unittest.TestCase):
             PYTHONPATH=str(ROOT / "src"),
             BK_DATA_DIR=str(self.root / "data"),
             BK_GPU_COUNT="10",
-            BK_MAX_SHARED_USERS="2",
             BK_BOOKING_HORIZON_DAYS="3650",
             BK_GPU_SIM_FILE=str(self.simulation),
         )

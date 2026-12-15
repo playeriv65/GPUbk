@@ -7,6 +7,7 @@ from typing import Mapping, Optional, Sequence
 from .models import STATUS_ACTIVE
 from .announcements import active_announcements
 from .scheduler import exclusive_blocks_for_uid
+from .share_requests import pending_incoming, request_summary
 from .terminal import wrap_display_text, style
 from .timeparse import parse_iso
 from .worker_guidance import WORKER_FOREGROUND_COMMAND
@@ -97,6 +98,7 @@ def build_login_summary(
         "notifications": notifications[:5],
         "announcements": announcements[:3],
         "exclusive_blocks": [_public_item(item) for item in exclusive_blocks],
+        "pending_requests": pending_incoming(ledger, uid, current),
         "worker": worker,
     }
 
@@ -108,9 +110,11 @@ def render_login_summary(summary: dict, *, color: bool = False) -> str:
     notifications = summary.get("notifications", [])
     announcements = summary.get("announcements", [])
     exclusive_blocks = summary.get("exclusive_blocks", [])
+    pending_requests = summary.get("pending_requests", [])
     worker = summary.get("worker")
     if (
-        not active
+        not pending_requests
+        and not active
         and not upcoming
         and not overdue
         and not notifications
@@ -121,6 +125,11 @@ def render_login_summary(summary: dict, *, color: bool = False) -> str:
         return ""
 
     labels = []
+    if pending_requests:
+        labels.append(
+            f"{len(pending_requests)} request{'s' if len(pending_requests) != 1 else ''} "
+            "waiting for you"
+        )
     if active:
         labels.append(f"{len(active)} active")
     if upcoming:
@@ -155,6 +164,10 @@ def render_login_summary(summary: dict, *, color: bool = False) -> str:
         lines.append(style(_upcoming_line(upcoming[0], generated_at), "accent", enabled=color))
         if len(upcoming) > 1:
             lines[-1] += f"  (+{len(upcoming) - 1} more upcoming)"
+    for view in pending_requests[:3]:
+        lines.append(style("  " + request_summary(view), "warning", enabled=color))
+    if len(pending_requests) > 3:
+        lines.append(f"  (+{len(pending_requests) - 3} more; run `bk requests`)")
     for item in overdue:
         lines.append(style(_overdue_line(item), "error", enabled=color))
     if notifications:

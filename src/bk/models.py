@@ -13,6 +13,24 @@ STATUS_ACTIVE = "active"
 STATUS_CANCELLED = "cancelled"
 STATUS_EXPIRED = "expired"
 
+# Share and exclusive request lifecycle (ledger["share_requests"]).
+REQUEST_SHARE = "share"
+REQUEST_EXCLUSIVE = "exclusive"
+REQUEST_PENDING = "pending"
+REQUEST_ACCEPTED = "accepted"
+REQUEST_DECLINED = "declined"
+REQUEST_EXPIRED = "expired"
+REQUEST_CANCELLED = "cancelled"
+REQUEST_VOID = "void"
+REQUEST_STATUSES = (
+    REQUEST_PENDING,
+    REQUEST_ACCEPTED,
+    REQUEST_DECLINED,
+    REQUEST_EXPIRED,
+    REQUEST_CANCELLED,
+    REQUEST_VOID,
+)
+
 JOB_PENDING = "pending"
 JOB_CLAIMED = "claimed"
 JOB_RUNNING = "running"
@@ -49,7 +67,6 @@ class BookingRequest:
     job_digest_aliases: Optional[List[str]] = None
     expected_memory_mb: Optional[int] = None
     gpu_memory_capacity_mb: Optional[Dict[int, int]] = None
-    share_units: Optional[int] = None
     excluded_gpus: Optional[List[int]] = None
     host_cpus: Optional[int] = None
     host_memory_mb: Optional[int] = None
@@ -62,6 +79,10 @@ class BookingResult:
     created: bool
     message: str
     queued: bool = False
+    # Set when the write became a pending share/exclusive request instead of
+    # changing a reservation; ``reservation`` is then the unchanged one (edit)
+    # or empty (booking).
+    request: Optional[dict] = None
 
 
 @dataclass(frozen=True)
@@ -80,8 +101,6 @@ class EditRequest:
     expected_memory_mb: Optional[int] = None
     update_expected_memory: bool = False
     gpu_memory_capacity_mb: Optional[Dict[int, int]] = None
-    share_units: Optional[int] = None
-    update_share_units: bool = False
     excluded_gpus: Optional[List[int]] = None
     host_cpus: Optional[int] = None
     host_memory_mb: Optional[int] = None

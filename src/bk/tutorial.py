@@ -12,7 +12,6 @@ from .fileio import (
     open_existing_regular,
     open_or_create_regular,
 )
-from .sharing import share_example
 from .userdirs import xdg_user_directory
 
 
@@ -37,7 +36,6 @@ def tutorial_pages(config) -> tuple[TutorialPage, ...]:
     gpu_count = max(1, int(config.gpu_count))
     multi_gpu_count = min(2, gpu_count)
     example_gpu = min(3, gpu_count - 1)
-    example_share = share_example(max(1, int(config.max_shared_users)))
     return (
         TutorialPage(
             "Book a GPU",
@@ -62,10 +60,6 @@ def tutorial_pages(config) -> tuple[TutorialPage, ...]:
             (
                 ("bk 1 1h --at +30m", "start exactly 30 minutes from now"),
                 ("bk 1 1h --at 20:00", "use local wall-clock time"),
-                (
-                    f"bk 1 1h --share {example_share}",
-                    "request more integer shared slots",
-                ),
                 (f"bk 1 1h --gpu {example_gpu}", "request one specific GPU"),
             ),
         ),

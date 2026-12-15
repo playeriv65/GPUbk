@@ -97,7 +97,6 @@ class ClusterMcpBackendTests(unittest.TestCase):
                 "30m",
                 "cluster-create-1",
                 gpus=[2],
-                share=2,
                 command=["python", "train.py", "--json", "--op-id", "job-value"],
             ),
         )
@@ -107,7 +106,6 @@ class ClusterMcpBackendTests(unittest.TestCase):
         booking = command[:separator]
         self.assertEqual(booking[booking.index("--op-id") + 1], "cluster-create-1")
         self.assertEqual(booking[booking.index("--gpu") + 1], "2")
-        self.assertEqual(booking[booking.index("--share") + 1], "2")
         self.assertEqual(
             command[separator + 1 :],
             ["python", "train.py", "--json", "--op-id", "job-value"],

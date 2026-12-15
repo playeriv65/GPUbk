@@ -16,7 +16,6 @@ from .cluster import (
     _principal_for,
     _reservation_memory_text,
     _reservation_mode_text,
-    _reservation_request_text,
     query_cluster_contexts,
 )
 from .cluster_transport import ClusterNode
@@ -171,7 +170,7 @@ def render_cluster_lines(
             lines.append(_fit("", width))
             lines.append(
                 _fit(
-                    "  ID       Identity         Mode     Req     VRAM GPU      Start -> End",
+                    "  ID       Identity         Mode     VRAM GPU      Start -> End",
                     width,
                 )
             )
@@ -203,7 +202,6 @@ def render_cluster_lines(
                     _fit(
                         f"{marker} {short_id:<8} {identity:<16} "
                         f"{_reservation_mode_text(reservation):<6} "
-                        f"{_reservation_request_text(reservation):>5} "
                         f"{_reservation_memory_text(reservation):>8} "
                         f"{_gpu_text(reservation.get('gpus')):<8} "
                         f"{_local_time(reservation.get('start_at'))} -> "
@@ -411,7 +409,6 @@ def _reservation_detail_lines(
         f"Owner: {owner} - {access}",
         *([f"Cluster identity: {principal}"] if principal is not None else []),
         f"Mode: {_reservation_mode_text(reservation)}",
-        f"Capacity request: {_reservation_request_text(reservation)}",
         f"Expected VRAM/GPU: {_reservation_memory_text(reservation)}",
         f"GPUs: {_gpu_text(reservation.get('gpus'))}",
         f"Start: {_detail_time(reservation.get('start_at'))}",
