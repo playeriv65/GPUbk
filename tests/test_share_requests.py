@@ -733,3 +733,23 @@ class ShareRequestJobSpecTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RequestSummaryTests(unittest.TestCase):
+    def view(self, kind):
+        return {
+            "short_id": "abcd1234", "kind": kind, "gpus": [3], "status": "pending",
+            "start_at": "2026-01-05T15:00:00Z", "end_at": "2026-01-05T16:00:00Z",
+            "expires_at": "2026-01-05T15:30:00Z", "requester": {"username": "alice"},
+            "waiting_on": [{"username": "bob"}], "incoming": True, "my_response": "pending",
+        }
+
+    def test_incoming_lines_say_what_the_requester_wants(self):
+        self.assertIn("alice asks to share GPU 3", share_requests.request_summary(self.view("share")))
+        self.assertIn("alice asks to use GPU 3 alone", share_requests.request_summary(self.view("exclusive")))
+
+    def test_closed_incoming_request_is_not_shown_as_waiting(self):
+        view = {**self.view("share"), "status": "declined"}
+        line = share_requests.request_summary(view)
+        self.assertNotIn("bk accept", line)
+        self.assertIn("declined", line)

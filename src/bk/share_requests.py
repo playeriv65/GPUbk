@@ -169,10 +169,11 @@ def request_summary(view: dict) -> str:
     span = format_local_range(view["start_at"], view["end_at"])
     waiting = ", ".join(item["username"] for item in view["waiting_on"]) or "-"
     kind = "share" if view["kind"] == REQUEST_SHARE else "exclusive"
-    if view["incoming"] and view["my_response"] == "pending":
+    if view["incoming"] and view["status"] == "pending" and view["my_response"] == "pending":
+        wants = f"to share GPU {gpus}" if view["kind"] == REQUEST_SHARE else f"to use GPU {gpus} alone"
         return (
             f"request {view['short_id']}: {view['requester']['username']} asks "
-            f"to {kind} GPU {gpus} {span}; `bk accept {view['short_id']}` or "
+            f"{wants} {span}; `bk accept {view['short_id']}` or "
             f"`bk decline {view['short_id']}` (expires {format_local(view['expires_at'])})"
         )
     return (
