@@ -62,7 +62,13 @@ version = { attr = "bk.__version__" }
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+# Keep the original Pyflakes and pycodestyle checks stable across Ruff releases.
+# Also catch late-bound closures, unsafe defaults and invalid control flow.
+select = [
+  "E4", "E7", "E9", "F", "PLE", "ASYNC", "LOG", "SLOT", "PGH004",
+  "B006", "B008", "B012", "B014", "B016", "B018", "B020", "B021", "B023",
+  "B025", "B026", "B030", "B031", "B033", "B034", "B039", "B911",
+]
 
 [dependency-groups]
 dev = ["ruff==0.17.0", "bandit==1.9.4", "coverage==7.16.2", "build==1.6.1"]

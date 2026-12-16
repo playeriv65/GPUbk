@@ -556,6 +556,12 @@ most first. The default personal view is a colored terminal dashboard with the l
 day and the last 4 weeks by week; pass `--no-chart` to omit trends. In the TUI,
 press `u` for the same personal summary without leaving the timeline.
 
+Usage windows include the start and exclude the end. Process events retain
+their inclusive cutoff. Activity includes observed processes without a booking.
+Four processes from the same user and status on one card count once per sample.
+SM utilization uses valid samples only. For example, 0%, missing and 60% give
+30% with 2/3 coverage. See [telemetry](TELEMETRY.md) for limits and precision.
+
 On a real GPU host, activate a CUDA PyTorch environment and run
 `bk usage demo`. It checks the monitor, asks before booking one currently idle
 GPU, runs a short low-duty workload, prints the resulting statistics, and
@@ -1299,7 +1305,9 @@ without taking a write lock or probing NVML. Color terminals distinguish current
 and upcoming reservations. It also warns every other user about GPUs currently or
 soon reserved exclusively, even when that user has no booking. A fresh trustworthy
 monitor enables a red alert when this UID still occupies a GPU after its reservation
-expired. With no relevant personal reservation, exclusive restriction, or alert it
+expired. A reliably attributed process that has no reservation at all produces an
+orange `unreserved` warning for its owner with the GPU and PID; another user's
+process details are not exposed. With no relevant personal reservation, exclusive restriction, or alert it
 prints nothing; failures are suppressed so SSH login cannot be blocked.
 `sudo bk admin login-hook uninstall --yes` removes only the marked
 GPUBK file. A full tracked `sudo bk admin uninstall` also removes that managed hook.
@@ -1515,7 +1523,9 @@ read-only checks and broker authentication instead. GPU indices must exactly mat
 device must report usable memory, a process list, a stable CUDA-compatible GPU
 identifier, and per-process utilization.
 A topology mismatch or missing process list fails the probe. Missing per-process
-utilization, simulation, or an `nvidia-smi` fallback is a strict-mode warning.
+utilization is reported separately. Simulation and an `nvidia-smi` fallback
+produce strict-mode warnings. A supported NVML query with no new process samples
+does not imply zero SM usage.
 In JSON, `healthy` covers read-only ledger checks; `ready` remains `null` until
 `--probe` supplies deployment evidence.
 Plain `doctor` never initializes storage, acquires a lock, recovers a pending

@@ -4,6 +4,17 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## Unreleased
 
+- Fixes taken from upstream 0.2.9:
+  usage queries fill missing buckets across the whole range from finer tiers (a query at `1d`
+  resolution starting mid-day no longer drops the first partial day), keep independent
+  reservation fragments and deduplicate retries; sample and user summaries use an exclusive
+  end; results report `coverage`; `SM valid` counts valid readings; an NVML
+  `NVMLError_NotFound` from the process utilization query means "no samples in the interval",
+  not "unsupported", so idle GPUs are no longer listed in `process_utilization_unavailable_indices`;
+  the login notice warns a user about their own `unreserved` GPU process; the TUI shows several
+  simultaneous announcements in separate rows; `bk admin` waits for a verified broker `ping`
+  after a blackout policy restart; the Ruff lint selection is extended.
+
 - Sharing is a peer relation with no per-GPU limit; the integer share slot is removed:
   `max_shared_users`, `require_shared_memory` (ignored with a warning if still in a config file;
   `BK_MAX_SHARED_USERS`, `BK_REQUIRE_SHARED_MEMORY` removed), `--share N` / `-s N` on the CLI,
