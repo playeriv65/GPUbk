@@ -5839,7 +5839,7 @@ def _detected_gpu_count(explicit: Optional[int]) -> int:
     probe = snapshot(Config(DEFAULT_SYSTEM_DATA_DIR, gpu_count=detected))
     if not probe or all(device.source == "unknown" for device in probe):
         raise BookingError(
-            "GPU hardware could not be verified; install gpubk[gpu] or make nvidia-smi "
+            "GPU hardware could not be verified; install the gpu extra of GPUBK or make nvidia-smi "
             "available, otherwise pass --gpu-count explicitly for simulation"
         )
     return detected

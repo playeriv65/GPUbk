@@ -1,4 +1,4 @@
-# Modified for the playeriv65 laboratory fork; see NOTICE.
+# Modified by playeriv65; see NOTICE.
 from __future__ import annotations
 
 import os

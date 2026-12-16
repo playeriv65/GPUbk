@@ -11,6 +11,8 @@
 GPUBK 是面向 Linux 共享服务器的轻量 GPU 预约与用量统计工具。用户通过简短的
 `bk` 命令或终端时间轴预约 GPU；管理员获得原子存储、权限控制、监测和审计能力。
 
+派生自 [lzzmm/GPUBK](https://github.com/lzzmm/GPUbk)（Apache-2.0），独立维护，见 [NOTICE](NOTICE)。
+
 [安装](#安装) · [日常使用](#日常使用) · [共享服务器](#共享服务器) ·
 [多机协同](#多机协同) · [详细文档](#详细文档)
 
@@ -31,10 +33,11 @@ GPUBK 是协作式调度器，最终的设备强制隔离仍由 Linux 权限负�
 
 ### 快速体验
 
-安装到自己的 Python 环境，不会创建系统服务，也不会修改 `/etc`：
+GPUBK 没有发布到 PyPI，PyPI 上的 `gpubk` 是另一个项目，请从本仓库安装。安装到自己的
+Python 环境，不会创建系统服务，也不会修改 `/etc`：
 
 ```bash
-python3 -m pip install 'gpubk[gpu]'
+python3 -m pip install 'gpubk[gpu] @ git+https://github.com/playeriv65/GPUbk.git@main'
 bk --version
 bk tutorial
 ```
@@ -52,7 +55,7 @@ BK_DATA_DIR=/tmp/gpubk-demo BK_GPU_COUNT=4 bk t
 ```bash
 sudo python3 -m venv /opt/gpubk
 sudo /opt/gpubk/bin/python -m pip install --upgrade pip
-sudo /opt/gpubk/bin/python -m pip install 'gpubk[gpu]'
+sudo /opt/gpubk/bin/python -m pip install 'gpubk[gpu] @ git+https://github.com/playeriv65/GPUbk.git@main'
 sudo /opt/gpubk/bin/bk admin install
 bk doctor --probe --require-monitor --strict
 ```
@@ -112,6 +115,10 @@ bk update                    # 先查看会做什么
 sudo bk update --apply       # 确认后自动升级、重启服务、验证
 ```
 
+`bk update` 从本仓库安装，不会从 PyPI 安装。它在停止任何服务之前先构建 wheel，
+构建失败不会改动系统。`--ref TAG` 指定 tag、分支或 commit（默认 `main`），`--from PATH`
+使用本地 wheel；不用 `--from` 时需要安装 `git`。
+
 升级会保留数据和策略。涉及删除或所有权变更时，应先使用 `--dry-run` 预览。
 
 ### 卸载多人服务器部署
@@ -157,9 +164,9 @@ bk c 2 1h
 
 ## 详细文档
 
-- [中文管理员与用户完整手册](https://github.com/lzzmm/GPUbk/blob/main/docs/GUIDE.zh-CN.md)
-- [架构规则](https://github.com/lzzmm/GPUbk/blob/main/docs/ARCHITECTURE.md)
-- [English complete guide](https://github.com/lzzmm/GPUbk/blob/main/docs/GUIDE.md)
+- [中文管理员与用户完整手册](https://github.com/playeriv65/GPUbk/blob/main/docs/GUIDE.zh-CN.md)
+- [架构规则](https://github.com/playeriv65/GPUbk/blob/main/docs/ARCHITECTURE.md)
+- [English complete guide](https://github.com/playeriv65/GPUbk/blob/main/docs/GUIDE.md)
 - [升级说明](docs/UPGRADING.md)
 - [安全模型](SECURITY.md)
 - [多机部署](docs/CLUSTER.md)

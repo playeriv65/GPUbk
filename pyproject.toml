@@ -36,7 +36,7 @@ Homepage = "https://github.com/playeriv65/GPUbk"
 Repository = "https://github.com/playeriv65/GPUbk"
 Issues = "https://github.com/playeriv65/GPUbk/issues"
 Changelog = "https://github.com/playeriv65/GPUbk/blob/main/CHANGELOG.md"
-Upstream = "https://github.com/lzzmm/GPUbk"
+"Original project" = "https://github.com/lzzmm/GPUbk"
 Companion = "https://github.com/playeriv65/hpc-agent-kit"
 
 [project.optional-dependencies]

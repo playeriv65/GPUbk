@@ -1,4 +1,4 @@
-"""CPU-only tests for the lab fork's idle-reclamation safety policy."""
+"""CPU-only tests for the idle-reclamation safety policy."""
 
 import json
 import os

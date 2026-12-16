@@ -1,4 +1,4 @@
-# Modified for the playeriv65 laboratory fork; see NOTICE.
+# Modified by playeriv65; see NOTICE.
 from __future__ import annotations
 
 import argparse
@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from itertools import combinations, islice
@@ -49,6 +50,7 @@ from .models import (
     BookingResult,
 )
 from .node_identity import stable_node_identity
+from .package_source import DEFAULT_REF, git_requirement, git_source, wheel_requirement
 from .policy import DAEMON_POLICY_EXIT_CODE, DaemonPolicyError, validate_ledger_policy
 from .agent_booking import (
     AGENT_BOOKING_MODES,
@@ -2204,7 +2206,11 @@ def _update_command(argv: List[str]) -> int:
     """Guide or apply the conservative upgrade path for a managed server."""
     parser = argparse.ArgumentParser(
         prog="bk update",
-        description="Guide a non-destructive GPUBK server upgrade.",
+        description=(
+            "Guide a non-destructive GPUBK server upgrade. The package is installed from "
+            "its repository (the Repository URL in the package metadata) or from a local "
+            "wheel; it is never installed from a package index by name."
+        ),
     )
     parser.add_argument(
         "--apply",
@@ -2222,28 +2228,58 @@ def _update_command(argv: List[str]) -> int:
         default="gpu",
         help="package extras to retain during upgrade (default: gpu)",
     )
+    parser.add_argument(
+        "--ref",
+        default=DEFAULT_REF,
+        help=f"branch, tag or commit of the repository to install (default: {DEFAULT_REF})",
+    )
+    parser.add_argument(
+        "--from",
+        dest="wheel",
+        metavar="PATH",
+        help="install this local GPUBK wheel instead of the repository",
+    )
     args = parser.parse_args(argv)
     if args.yes and not args.apply:
         parser.error("--yes requires --apply")
+    if args.wheel and args.ref != DEFAULT_REF:
+        parser.error("--ref cannot be combined with --from")
 
     managed_python = MANAGED_PYTHON
-    package = "gpubk" if args.extras == "none" else f"gpubk[{args.extras}]"
     apply_command = f"sudo bk update --apply --extras {args.extras}"
+    if args.wheel:
+        apply_command += f" --from {shlex.quote(args.wheel)}"
+    elif args.ref != DEFAULT_REF:
+        apply_command += f" --ref {shlex.quote(args.ref)}"
     if not managed_python.is_file():
         print("GPUBK update guide")
         print("No managed /opt/gpubk installation was found on this machine.")
         print("For a first shared-server deployment, run: sudo bk admin init")
         return 2
 
+    wheel = _update_wheel(args.wheel) if args.wheel else None
+    if wheel is not None:
+        requirement = wheel_requirement(args.extras, wheel)
+    else:
+        if shutil.which("git") is None:
+            raise BookingError(
+                "git is required to install GPUBK from its repository; "
+                "install git or pass a built wheel with --from PATH"
+            )
+        requirement = git_requirement(args.extras, args.ref)
+
     if not args.apply:
         print("GPUBK update guide")
         print(f"  installed command: {shlex.quote(str(managed_python))} -m bk")
-        print(f"  package:           {package}")
+        print(f"  installed version: {__version__}")
+        print(f"  install source:    {requirement}")
         print("\nThis upgrade will:")
-        print("  1. Stop only the GPUBK broker and monitor services.")
-        print("  2. Upgrade the isolated /opt/gpubk Python environment.")
-        print("  3. Reconcile the tracked command link and system services.")
-        print("  4. Start the services again and run a strict deployment check.")
+        print("  1. Build the package from the source above before touching any service.")
+        print("  2. Stop only the GPUBK broker and monitor services.")
+        print("  3. Replace GPUBK in the isolated /opt/gpubk Python environment, even when the")
+        print("     version number is unchanged, and keep dependencies that already satisfy it.")
+        print("  4. Reconcile the tracked command link and system services.")
+        print("  5. Start the services again and run a strict deployment check.")
         print("\nIt preserves /etc/gpubk policy, /var/lib/gpubk history, and user GPU jobs.")
         print(f"\nAdministrator command: {apply_command}")
         return 0
@@ -2251,6 +2287,7 @@ def _update_command(argv: List[str]) -> int:
     if os.geteuid() != 0:
         raise BookingError(f"server upgrades require root; run: {apply_command}")
     if not args.yes:
+        print(f"Install source: {requirement}")
         answer = input(
             "Apply this GPUBK upgrade? Policy, history, and GPU jobs are preserved. [y/N]: "
         ).strip().lower()
@@ -2258,6 +2295,37 @@ def _update_command(argv: List[str]) -> int:
             print("Upgrade cancelled.")
             return 0
 
+    with tempfile.TemporaryDirectory(prefix="gpubk-update-") as build_dir:
+        try:
+            if wheel is None:
+                print(f"Building {git_source(args.ref)} ...")
+                wheel = _build_repository_wheel(managed_python, git_source(args.ref), Path(build_dir))
+            print(f"Package to install: {wheel.name} (installed: {__version__})")
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise BookingError(f"could not build GPUBK; nothing was changed: {exc}") from exc
+        return _apply_update(managed_python, wheel, args.extras)
+
+
+def _update_wheel(value: str) -> Path:
+    wheel = Path(value).expanduser().resolve()
+    if not wheel.is_file() or wheel.suffix != ".whl" or not wheel.name.startswith("gpubk-"):
+        raise BookingError(f"--from expects an existing gpubk-*.whl file, got: {value}")
+    return wheel
+
+
+def _build_repository_wheel(managed_python: Path, source: str, directory: Path) -> Path:
+    """Build one wheel from the repository reference without installing anything."""
+    subprocess.run(
+        [str(managed_python), "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(directory), source],
+        check=True,
+    )
+    wheels = sorted(directory.glob("gpubk-*.whl"))
+    if len(wheels) != 1:
+        raise BookingError(f"expected one gpubk wheel from {source}, found {len(wheels)}")
+    return wheels[0]
+
+
+def _apply_update(managed_python: Path, wheel: Path, extras: str) -> int:
     stopped = False
     try:
         print("Stopping GPUBK broker and monitor services...")
@@ -2266,11 +2334,18 @@ def _update_command(argv: List[str]) -> int:
             check=True,
         )
         stopped = True
-        print(f"Upgrading {package} in /opt/gpubk...")
+        print(f"Installing {wheel.name} in /opt/gpubk...")
+        # pip keeps an installed package of the same version, so replace GPUBK itself explicitly.
         subprocess.run(
-            [str(managed_python), "-m", "pip", "install", "--upgrade", package],
+            [str(managed_python), "-m", "pip", "install", "--no-deps", "--force-reinstall", str(wheel)],
             check=True,
         )
+        if extras != "none":
+            # Satisfy the extras' dependencies; GPUBK is already installed and is not touched again.
+            subprocess.run(
+                [str(managed_python), "-m", "pip", "install", "--upgrade", wheel_requirement(extras, wheel)],
+                check=True,
+            )
         print("Reconciling GPUBK command and services...")
         subprocess.run(
             [str(managed_python), "-m", "bk", "admin", "install", "--yes"],

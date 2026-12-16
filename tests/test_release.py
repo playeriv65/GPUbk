@@ -1,4 +1,4 @@
-# Modified for the playeriv65 laboratory fork; see NOTICE.
+# Modified by playeriv65; see NOTICE.
 import hashlib
 import re
 import runpy
@@ -61,7 +61,7 @@ class ReleaseConfigurationTests(unittest.TestCase):
 
         require_setuptools("77.0.0")
         require_setuptools("83.0.0")
-        with self.assertRaisesRegex(RuntimeError, "Upgrade pip.*published GPUBK wheel"):
+        with self.assertRaisesRegex(RuntimeError, "Upgrade pip.*built GPUBK wheel"):
             require_setuptools("59.6.0")
         with self.assertRaisesRegex(RuntimeError, "cannot verify"):
             require_setuptools("unknown")
@@ -150,7 +150,7 @@ class ReleaseConfigurationTests(unittest.TestCase):
 
         self.assertIn('readme = "README.md"', pyproject)
         self.assertIn(
-            "**English** | [简体中文](https://github.com/lzzmm/GPUbk/blob/main/README.zh-CN.md)",
+            "**English** | [简体中文](https://github.com/playeriv65/GPUbk/blob/main/README.zh-CN.md)",
             english,
         )
         self.assertIn("[English](README.md) | **简体中文**", chinese)
@@ -223,7 +223,9 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertIn("0.1.x to 0.2.x", guide)
         self.assertIn("weighted `--share` capacity", guide)
         self.assertIn("monitor_uid", guide)
-        self.assertIn("pip install --upgrade 'gpubk[gpu]'", guide)
+        self.assertIn('pip install --upgrade "gpubk[gpu] @ file://', guide)
+        self.assertIn("--force-reinstall", guide)
+        self.assertIn("sudo bk update --apply", guide)
         self.assertIn("bk admin transfer NEWUSER --dry-run", guide)
         self.assertIn("bk admin install --yes", guide)
         self.assertIn("preserves every scheduling and GPU policy field", guide)
@@ -344,63 +346,14 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertIn('"BK_WORKER_LIVE_GUARD": "0"', workflow)
         self.assertIn('stored["job"]["status"] != "succeeded"', workflow)
 
-    def test_release_uses_a_direct_trusted_pypi_publisher(self):
-        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-
-        self.assertIn('tags:\n      - "v[0-9]*.[0-9]*.[0-9]*"', workflow)
-        self.assertIn("python -m pip install --upgrade 'pip>=26.1.2'", workflow)
-        self.assertIn('"$GITHUB_REF_NAME" != "v$version"', workflow)
-        self.assertIn("CHANGELOG.md needs a dated heading for $version", workflow)
-        self.assertEqual(workflow.count("python -m build"), 1)
-        self.assertIn("name: python-package-distributions", workflow)
-        self.assertIn("environment:\n      name: pypi", workflow)
-        self.assertIn("needs: build", workflow)
-        self.assertIn("needs: [build, preflight-pypi]", workflow)
-        self.assertEqual(workflow.count("ENABLED: ${{ vars.PYPI_RELEASE_ENABLED }}"), 1)
-        self.assertIn("PYPI_RELEASE_ENABLED must be true for a production release", workflow)
-        self.assertNotIn("vars.PYPI_RELEASE_ENABLED == 'true'", workflow)
-        self.assertIn("github.event_name == 'push'", workflow)
-        self.assertIn("github.ref_type == 'tag'", workflow)
-        self.assertIn("id-token: write", workflow)
-        self.assertIn("manual Release dispatch requires a prerelease version", workflow)
-        self.assertIn("production releases require an annotated tag", workflow)
-        self.assertIn("tagged commit must equal the current origin/main tip", workflow)
-        self.assertIn('git cat-file -t "$GITHUB_REF"', workflow)
-        self.assertIn('git rev-parse "${GITHUB_REF}^{commit}"', workflow)
-        self.assertIn("Smoke-test upgrade from last public release", workflow)
-        self.assertRegex(
-            workflow,
-            r'LAST_PUBLIC_VERSION: "\d+\.\d+\.\d+"',
-        )
-        self.assertIn('old[0]["share_units_per_gpu"] != 1', workflow)
-        self.assertIn('new["share_units_per_gpu"] != 2', workflow)
-        self.assertIn("Record distribution hashes", workflow)
-        self.assertGreaterEqual(workflow.count("Verify uploaded artifact hashes"), 1)
-        self.assertGreaterEqual(workflow.count("tools/verify_index_artifacts.py"), 1)
-        self.assertIn("--index pypi", workflow)
-        self.assertNotIn("merge-base --is-ancestor", workflow)
-        self.assertIn("already exists on PyPI", workflow)
-        self.assertIn("pypa/gh-action-pypi-publish@", workflow)
-        self.assertGreaterEqual(workflow.count("packages-dir: dist/"), 1)
-        self.assertNotIn("name: python-package-distributions\n          path: dist/", workflow)
-        self.assertNotIn("password:", workflow)
-        self.assertNotIn("TWINE_PASSWORD", workflow)
-        self.assertNotIn("TestPyPI", workflow)
-        self.assertNotIn("promote-pypi", workflow)
-        self.assertNotIn("promote_run_id", workflow)
-        self.assertNotIn("promoted-artifact", workflow)
-        draft = workflow.index('gh release create "$tag"')
-        upload = workflow.index('gh release upload "$tag"')
-        download = workflow.index('gh release download "$tag"')
-        publish = workflow.index('gh release edit "$tag"')
-        self.assertLess(draft, upload)
-        self.assertLess(upload, download)
-        self.assertLess(download, publish)
-        self.assertIn("--draft", workflow[draft:upload])
-        self.assertIn("--clobber", workflow[upload:download])
-        self.assertIn("sha256sum --check SHA256SUMS", workflow)
-        self.assertIn("actual != expected", workflow)
-        self.assertIn("is already published; refusing to replace it", workflow)
+    def test_there_is_no_package_index_publication(self):
+        workflows = ROOT / ".github" / "workflows"
+        if workflows.is_dir():
+            self.assertEqual([path.name for path in workflows.glob("*.yml")], ["ci.yml"])
+            ci = (workflows / "ci.yml").read_text(encoding="utf-8")
+            for word in ("gh-action-pypi-publish", "id-token", "TWINE_PASSWORD", "PYPI_RELEASE_ENABLED"):
+                self.assertNotIn(word, ci)
+        self.assertFalse((ROOT / "tools" / "verify_index_artifacts.py").exists())
 
     def test_public_release_metadata_is_complete(self):
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -416,22 +369,74 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertIn(
             'Issues = "https://github.com/playeriv65/GPUbk/issues"', pyproject
         )
-        self.assertIn('Upstream = "https://github.com/lzzmm/GPUbk"', pyproject)
+        self.assertIn('"Original project" = "https://github.com/lzzmm/GPUbk"', pyproject)
+        self.assertNotIn("Upstream =", pyproject)
 
         license_digest = hashlib.sha256((ROOT / "LICENSE").read_bytes()).hexdigest()
         self.assertEqual(license_digest, APACHE_2_NORMALIZED_SHA256)
 
-    def test_release_docs_use_a_draft_first_immutable_github_release(self):
+    def test_release_process_is_a_tag_and_an_install_from_it(self):
         guide = (ROOT / "docs" / "RELEASING.md").read_text(encoding="utf-8")
 
-        self.assertIn("Enable GitHub release immutability", guide)
-        self.assertIn("creates a draft GitHub Release", guide)
-        self.assertIn("only then publishes the draft", guide)
-        self.assertIn("Re-run failed jobs", guide)
-        self.assertIn("automatic digest comparison", guide)
-        self.assertIn("verifies the recorded distribution hashes", guide)
-        self.assertIn("`PYPI_RELEASE_ENABLED` to `false`", guide)
-        self.assertNotIn("git tag -a v0.1.0", guide)
+        self.assertIn("not published to PyPI", guide)
+        self.assertIn("make check", guide)
+        self.assertIn("make test", guide)
+        self.assertIn("uv build --wheel", guide)
+        self.assertIn('git tag -a "v$VERSION"', guide)
+        self.assertIn('bk update --ref "v$VERSION"', guide)
+        for word in ("trusted publisher", "PYPI_RELEASE_ENABLED", "twine", "immutab"):
+            self.assertNotIn(word, guide)
+
+    def test_documentation_never_installs_gpubk_by_bare_name(self):
+        bare = re.compile(r"(?<![/\w.-])gpubk(?:\[[^\]]*\])?(?! @)(?![\w/.\[-])")
+        files = [ROOT / "README.md", ROOT / "README.zh-CN.md", ROOT / "SECURITY.md"]
+        files.extend((ROOT / "docs").glob("*.md"))
+        files.extend((ROOT / "src").rglob("*.py"))
+        offenders = []
+        for path in files:
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if "pip install" in line and bare.search(line):
+                    offenders.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
+        self.assertEqual(offenders, [])
+
+    def test_documentation_links_point_to_this_repository_and_existing_files(self):
+        docs = [ROOT / "SECURITY.md", *(ROOT / "docs").glob("*.md")]
+        readmes = [ROOT / "README.md", ROOT / "README.zh-CN.md"]
+        absolute = re.compile(r"https://github\.com/([^/\s)]+)/GPUbk(?:\.git)?/blob/[^/\s)]+/([^\s)#]+)")
+        relative = re.compile(r"\]\((?!https?:|#|mailto:)([^)#\s]+)")
+        problems = []
+        for path in docs + readmes:
+            text = path.read_text(encoding="utf-8")
+            for owner, target in absolute.findall(text):
+                if owner != "playeriv65" or not (ROOT / target).is_file():
+                    problems.append(f"{path.relative_to(ROOT)}: {owner}/{target}")
+            for target in relative.findall(text):
+                if not (path.parent / target).resolve().exists():
+                    problems.append(f"{path.relative_to(ROOT)}: {target}")
+        self.assertEqual(problems, [])
+        for path in docs:
+            self.assertNotIn("lzzmm", path.read_text(encoding="utf-8"), path.name)
+        for path in readmes:
+            mentions = [
+                line for line in path.read_text(encoding="utf-8").splitlines() if "lzzmm" in line
+            ]
+            self.assertEqual(len(mentions), 1, path.name)
+            self.assertIn("https://github.com/lzzmm/GPUbk)", mentions[0])
+
+    def test_notice_and_readmes_credit_the_original_project(self):
+        notice = (ROOT / "NOTICE").read_text(encoding="utf-8")
+        self.assertIn("lzzmm/GPUbk 0.2.8", notice)
+        self.assertIn("0.2.9", notice)
+        self.assertIn("Apache License 2.0", notice)
+        self.assertIn("independently", notice)
+        for name, credit in (
+            ("README.md", "https://github.com/lzzmm/GPUbk"),
+            ("README.zh-CN.md", "https://github.com/lzzmm/GPUbk"),
+            ("AGENTS.md", "lzzmm/GPUbk"),
+        ):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertIn(credit, text, name)
+            self.assertNotIn("laboratory fork", text, name)
 
 
 if __name__ == "__main__":

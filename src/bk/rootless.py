@@ -1,4 +1,4 @@
-"""Explicit user-owned broker deployment for the laboratory fork."""
+"""Explicit user-owned broker deployment."""
 
 from __future__ import annotations
 

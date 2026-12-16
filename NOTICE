@@ -1,7 +1,9 @@
-GPUBK laboratory fork
+GPUBK
 
-This project is derived from lzzmm/GPUbk, licensed under Apache License 2.0.
-Upstream source: https://github.com/lzzmm/GPUbk
+This project is derived from lzzmm/GPUbk 0.2.8 (https://github.com/lzzmm/GPUbk),
+licensed under the Apache License 2.0, plus selected changes from its 0.2.9 release.
+It has been maintained independently by playeriv65 since then.
 
-Laboratory extensions copyright 2026 playeriv65.
-The upstream authorship and license notices are retained.
+Files modified by playeriv65 since 2026-10 are listed in the Git history; several carry a
+"Modified by playeriv65" header. New files are copyright 2026 playeriv65. The upstream
+authorship and license notices are retained, and the LICENSE file is unchanged.

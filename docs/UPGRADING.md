@@ -1,5 +1,13 @@
 # Upgrading GPUBK
 
+## Install source
+
+GPUBK is not published to PyPI. The `gpubk` package there is a different project and
+cannot read the version 2 ledger. Install and upgrade only from this repository:
+`sudo bk update --apply` (see below) or the manual commands in the routine upgrade.
+A `bk update` older than 0.3.0 installs the PyPI package by name; do not use it. Upgrade
+the first time with the manual commands.
+
 ## Share requests and ledger version 2
 
 - The ledger schema is now version 2. The first write by a new client migrates it: it adds
@@ -48,23 +56,41 @@ The recommended shared-server layout keeps code in `/opt/gpubk`, trusted
 configuration in `/etc/gpubk`, and mutable state in `/var/lib/gpubk`. A package
 upgrade touches only `/opt/gpubk`.
 
-1. Record the current version and keep its wheel or exact PyPI version.
+1. Record the current version and the tag or commit it was installed from.
 2. Stop the broker and the one monitor. Stop each scheduled-job worker before
    replacing code; running GPU workloads are unrelated and must not be stopped.
-3. Upgrade the existing isolated environment.
+3. Build the new wheel, then replace GPUBK in the existing isolated environment.
 4. Reconcile the tracked command and system units. This preserves the existing
    configuration and data, reloads systemd, and starts the same services.
 5. Verify from an ordinary account.
 
+`bk update` runs all of this: it builds the wheel before stopping anything, replaces
+GPUBK even when the version number is unchanged, installs only the dependencies of the
+chosen extras that are missing, reconciles, verifies, and starts the services again if a
+step fails. It prints the exact source first.
+
+```bash
+bk update                      # preview; --ref TAG for a tag, branch or commit; --from PATH for a wheel
+sudo bk update --apply
+```
+
+The same steps by hand:
+
 ```bash
 /opt/gpubk/bin/bk --version
+wheel_dir=$(mktemp -d)
+/opt/gpubk/bin/python -m pip wheel --no-deps --wheel-dir "$wheel_dir" 'git+https://github.com/playeriv65/GPUbk.git@main'
 sudo systemctl stop gpubk-broker.service gpubk-monitor.service
-sudo /opt/gpubk/bin/python -m pip install --upgrade 'gpubk[gpu]'
+sudo /opt/gpubk/bin/python -m pip install --no-deps --force-reinstall "$wheel_dir"/gpubk-*.whl
+sudo /opt/gpubk/bin/python -m pip install --upgrade "gpubk[gpu] @ file://$(echo "$wheel_dir"/gpubk-*.whl)"
 sudo /opt/gpubk/bin/bk admin install --yes
 /opt/gpubk/bin/bk --version
 /opt/gpubk/bin/bk broker --check
 /opt/gpubk/bin/bk doctor --probe --require-monitor --strict
 ```
+
+pip keeps an installed package of the same version, so the second command replaces GPUBK
+itself; the third only adds the missing dependencies of the extras.
 
 Keep the same extras used during installation (`gpu`, `mcp`, or `all`). On an
 existing managed deployment, `admin install` enters reconciliation mode: it reads
@@ -75,7 +101,7 @@ init` for a code-only upgrade. If verification fails, stop the new processes and
 reinstall the recorded version, for example:
 
 ```bash
-sudo /opt/gpubk/bin/python -m pip install 'gpubk[gpu]==PREVIOUS_VERSION'
+sudo /opt/gpubk/bin/python -m pip install --no-deps --force-reinstall 'gpubk @ git+https://github.com/playeriv65/GPUbk.git@PREVIOUS_TAG'
 ```
 
 The tracked `/usr/local/bin/bk` symbolic link does not need to be recreated manually.
@@ -154,7 +180,7 @@ reviewed pair.
    ownership, group, modes, and ACLs.
 4. Stop the one trusted monitor and ask users to stop their GPUBK workers. Do
    not stop GPU workloads or unrelated services.
-5. Test the new wheel in a separate virtual environment and an isolated
+5. Test the new wheel (`pip wheel` as above, or a checkout) in a separate virtual environment and an isolated
    `BK_DATA_DIR` before changing the shared installation.
 
 Do not use `bk reset` to prepare a shared upgrade. It is disabled for shared

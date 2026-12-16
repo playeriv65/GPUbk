@@ -1,4 +1,4 @@
-"""Declared host budgets for cooperative admission in the laboratory fork."""
+"""Declared host budgets for cooperative admission."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-# Modified for the playeriv65 laboratory fork; see NOTICE.
+# Modified by playeriv65; see NOTICE.
 from __future__ import annotations
 
 import argparse
@@ -22,6 +22,7 @@ from .joblogs import (
     read_job_log_tail,
 )
 from .models import MODE_EXCLUSIVE, MODE_SHARED, Actor, BookingError
+from .package_source import install_hint
 from .scheduler import list_active
 from .service import (
     booking_result_payload,
@@ -382,7 +383,7 @@ def create_mcp_server(
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
     except ImportError as exc:
-        raise RuntimeError("MCP support is optional; install with: pip install 'gpubk[mcp]'") from exc
+        raise RuntimeError(f"MCP support is optional; install with: {install_hint('mcp')}") from exc
 
     api = backend or BkMcpBackend()
     if cluster_backend is _AUTO_CLUSTER_BACKEND:

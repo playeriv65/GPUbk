@@ -1,16 +1,17 @@
 # GPUBK
 
-**This laboratory fork adds rootless shared deployment, host resource budgets,
-installable Agent Skills and cooperative Bash GPU visibility.**
+**Rootless shared deployment, host resource budgets, installable Agent Skills and
+cooperative Bash GPU visibility, on top of a GPU booking engine for shared Linux
+servers.**
 
-Based on [lzzmm/GPUBK](https://github.com/lzzmm/GPUbk), with the upstream
-reservation engine, worker and MCP interfaces retained. Part of a practical
-research-lab utilities series alongside
-[HPC Agent Kit](https://github.com/playeriv65/hpc-agent-kit).
+Derived from [lzzmm/GPUBK](https://github.com/lzzmm/GPUbk) (Apache-2.0) and
+maintained independently; see [NOTICE](NOTICE). Part of a practical research-lab
+utilities series alongside [HPC Agent Kit](https://github.com/playeriv65/hpc-agent-kit).
 
-## Laboratory fork quick start
+## Quick start
 
-Install this fork, rather than the upstream PyPI release:
+GPUBK is not published to PyPI; the `gpubk` package there is a different project.
+Install from this repository:
 
 ```bash
 uv tool install --python 3.12 'gpubk[all] @ git+https://github.com/playeriv65/GPUbk.git@main'
@@ -93,9 +94,7 @@ uv run ruff check src tests benchmarks tools
 uv run python -m unittest discover -s tests -p 'test_*.py' < /dev/null
 ```
 
-The original upstream overview and administrator deployment guide follow.
-
-**English** | [简体中文](https://github.com/lzzmm/GPUbk/blob/main/README.zh-CN.md)
+**English** | [简体中文](https://github.com/playeriv65/GPUbk/blob/main/README.zh-CN.md)
 
 <p align="center">
   <img src="docs/assets/gpubk-terminal-logo.svg" alt="GPUBK terminal logo" width="860">
@@ -133,7 +132,7 @@ Install into your own Python environment. This does not create system services o
 change `/etc`:
 
 ```bash
-python3 -m pip install 'gpubk[gpu]'
+python3 -m pip install 'gpubk[gpu] @ git+https://github.com/playeriv65/GPUbk.git@main'
 bk --version
 bk tutorial
 ```
@@ -151,7 +150,7 @@ For a shared GPU server, run this once as an administrator:
 ```bash
 sudo python3 -m venv /opt/gpubk
 sudo /opt/gpubk/bin/python -m pip install --upgrade pip
-sudo /opt/gpubk/bin/python -m pip install 'gpubk[gpu]'
+sudo /opt/gpubk/bin/python -m pip install 'gpubk[gpu] @ git+https://github.com/playeriv65/GPUbk.git@main'
 sudo /opt/gpubk/bin/bk admin install
 bk doctor --probe --require-monitor --strict
 ```
@@ -218,9 +217,14 @@ than deleted.
 Upgrade an existing installation without deleting policy or history:
 
 ```bash
-bk update                    # preview the safe upgrade plan
+bk update                    # preview the safe upgrade plan and the exact install source
 sudo bk update --apply       # confirm once; upgrade, restart, and verify
 ```
+
+`bk update` installs from this repository, never from PyPI. It builds the wheel
+before stopping any service, so a failed build changes nothing. Use `--ref TAG`
+for a tag, branch or commit (default `main`) or `--from PATH` for a local wheel.
+It needs `git` unless `--from` is given.
 
 The installer preserves data and policy during upgrades. Preview destructive or
 ownership-changing operations with `--dry-run` first.
@@ -271,9 +275,9 @@ UID mapping, failure behavior, NFS history export, and scheduled jobs.
 
 ## Documentation
 
-- [Complete administrator and user guide](https://github.com/lzzmm/GPUbk/blob/main/docs/GUIDE.md)
-- [Architecture rules](https://github.com/lzzmm/GPUbk/blob/main/docs/ARCHITECTURE.md)
-- [中文完整手册](https://github.com/lzzmm/GPUbk/blob/main/docs/GUIDE.zh-CN.md)
+- [Complete administrator and user guide](https://github.com/playeriv65/GPUbk/blob/main/docs/GUIDE.md)
+- [Architecture rules](https://github.com/playeriv65/GPUbk/blob/main/docs/ARCHITECTURE.md)
+- [中文完整手册](https://github.com/playeriv65/GPUbk/blob/main/docs/GUIDE.zh-CN.md)
 - [Upgrading](docs/UPGRADING.md)
 - [Security model](SECURITY.md)
 - [Cluster deployment](docs/CLUSTER.md)

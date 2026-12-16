@@ -1,6 +1,7 @@
 # Operating contract
 
-- This repository is the laboratory fork of lzzmm/GPUbk. Preserve upstream attribution and Apache-2.0 notices.
+- This repository is maintained independently by playeriv65; it is derived from lzzmm/GPUbk (see NOTICE). Keep the attribution, the `authors` entry and the unchanged Apache-2.0 LICENSE.
+- GPUBK is not published to PyPI, and `gpubk` there is another project. Never install or document it by bare name; use the repository URL from the `Repository` project URL (`src/bk/package_source.py`).
 - Read README.md, docs/ROOTLESS.md and docs/ARCHITECTURE.md before changing deployment or admission.
 - Use Python 3.12 and uv with the checked-in lock file for development.
 - Keep one broker as the authority. Authenticate clients with kernel peer credentials; never accept a supplied UID as identity.

@@ -1,4 +1,4 @@
-"""Lab fork addition: reclaim reservations idle for one grace period, without signals.
+"""Reclaim reservations idle for one grace period, without signals.
 
 A reservation is reclaimed once none of its owner's processes has been seen on its
 GPUs for ``no_show_grace_seconds``, whether or not it was used earlier. Evidence is

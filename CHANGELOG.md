@@ -2,9 +2,21 @@
 
 All notable changes are documented here. The project follows Semantic Versioning once a public release is published.
 
-## Unreleased
+## 0.3.0 - 2026-12-16
 
-- Fixes taken from upstream 0.2.9:
+- GPUBK is maintained independently of lzzmm/GPUBK and is not published to PyPI (the `gpubk`
+  package there is the original author's and cannot read the version 2 ledger). `bk update`
+  installs `gpubk[extras] @ git+<repository>@<ref>`, with the repository taken from the
+  `Repository` project URL of the installed metadata. New `--ref` (default `main`) and
+  `--from PATH` for a local wheel. It builds the wheel before stopping any service, replaces
+  GPUBK even when the version is unchanged, installs only missing extras dependencies, and shows
+  the exact source in the preview and the confirmation. It fails early without metadata or `git`.
+  Install hints in error messages name the repository. The PyPI release workflow and its
+  artifact checks are removed; `docs/RELEASING.md` describes the tag-and-install process.
+  Project links point to playeriv65/GPUBK; the `Upstream` URL is now `Original project`.
+  `NOTICE` records the derivation from lzzmm/GPUBK 0.2.8 plus selected 0.2.9 changes.
+
+- Fixes taken from upstream 0.2.9 (the NAS/Docker occupancy alerts were not taken):
   usage queries fill missing buckets across the whole range from finer tiers (a query at `1d`
   resolution starting mid-day no longer drops the first partial day), keep independent
   reservation fragments and deduplicate retries; sample and user summaries use an exclusive

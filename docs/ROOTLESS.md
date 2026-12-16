@@ -1,7 +1,7 @@
 # Rootless shared deployment
 
-This laboratory fork supports a broker configuration owned by the service UID,
-as an explicit alternative to the upstream root-owned configuration. The broker
+GPUBK supports a broker configuration owned by the service UID,
+as an explicit alternative to the root-owned configuration. The broker
 still derives caller identity from Linux SO_PEERCRED and is the only writer.
 
 ## Server owner

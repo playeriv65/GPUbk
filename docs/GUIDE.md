@@ -1,6 +1,6 @@
 # GPUBK Administrator and User Guide
 
-**English** | [简体中文](https://github.com/lzzmm/GPUbk/blob/main/README.zh-CN.md)
+**English** | [简体中文](https://github.com/playeriv65/GPUbk/blob/main/README.zh-CN.md)
 
 GPUBK is a GPU booking tool for shared Linux servers. The package is named
 `gpubk`; the command is the shorter `bk`.
@@ -28,11 +28,15 @@ or stop a user with direct access to `/dev/nvidia*` from bypassing the tool.
 
 GPUBK requires Python 3.10 or newer.
 
+GPUBK is not published to PyPI; the `gpubk` package there is a different project.
+Install from this repository (`git` is required). Replace `main` with a tag such as
+`v0.3.0` to pin a release.
+
 ```bash
-python3 -m pip install gpubk          # core CLI and TUI; no dependencies
-python3 -m pip install 'gpubk[gpu]'  # add low-overhead NVML telemetry
-python3 -m pip install 'gpubk[mcp]'  # add the local MCP server
-python3 -m pip install 'gpubk[all]'  # both optional extras
+python3 -m pip install 'gpubk @ git+https://github.com/playeriv65/GPUbk.git@main'          # core CLI and TUI; no dependencies
+python3 -m pip install 'gpubk[gpu] @ git+https://github.com/playeriv65/GPUbk.git@main'     # add low-overhead NVML telemetry
+python3 -m pip install 'gpubk[mcp] @ git+https://github.com/playeriv65/GPUbk.git@main'     # add the local MCP server
+python3 -m pip install 'gpubk[all] @ git+https://github.com/playeriv65/GPUbk.git@main'     # all optional extras
 ```
 
 Verify the installation:
@@ -47,8 +51,7 @@ That is enough for a private installation: run `bk` immediately. A shared
 server needs one administrator initialization, described below; ordinary users
 still only run `bk`.
 
-Published wheels work with distribution-provided installers. Before installing
-from a source checkout or source archive, upgrade pip in that environment:
+Before installing from a source checkout, upgrade pip in that environment:
 
 ```bash
 python3 -m pip install --upgrade pip
@@ -621,7 +624,7 @@ parameters are not collected.
 History is stored in checksummed daily partitions with 1-minute, 5-minute,
 10-minute, hourly, and daily levels. The public `gpubk.usage.v1` query model is
 available through Python, JSON CLI, and MCP; visualizers should not parse storage
-files. See [Telemetry](https://github.com/lzzmm/GPUbk/blob/main/docs/TELEMETRY.md).
+files. See [Telemetry](https://github.com/playeriv65/GPUbk/blob/main/docs/TELEMETRY.md).
 `usage_load_window_minutes` controls how much recent device history is retained
 and considered by automatic GPU placement.
 
@@ -664,7 +667,7 @@ In the browser, `Tab` changes focus and `Enter` opens complete reservation detai
 Older nodes remain visible during
 rolling upgrades but are read-only until they advertise the required safe-write
 capabilities.
-See [CLUSTER.md](https://github.com/lzzmm/GPUbk/blob/main/docs/CLUSTER.md) for transport,
+See [CLUSTER.md](https://github.com/playeriv65/GPUbk/blob/main/docs/CLUSTER.md) for transport,
 failure, NFS export, and rollout boundaries.
 
 The monitor also has a user service:
@@ -783,7 +786,7 @@ transaction checks. GPUBK validates the ledger-bound policy before invoking the
 allocator for create, recommend, or edit operations. Timeout, invalid output,
 and ordinary allocator failures fall back to built-in ordering; an interrupt
 terminates the allocator process group before propagating. See the
-[Agent protocol](https://github.com/lzzmm/GPUbk/blob/main/src/bk/data/codex-skill/gpubk/references/protocol.md).
+[Agent protocol](https://github.com/playeriv65/GPUbk/blob/main/src/bk/data/codex-skill/gpubk/references/protocol.md).
 
 ### Tell every agent on the server
 
@@ -809,7 +812,7 @@ avoids modifying the operating system's Python and gives upgrades one stable pat
 ```bash
 sudo python3 -m venv /opt/gpubk
 sudo /opt/gpubk/bin/python -m pip install --upgrade pip
-sudo /opt/gpubk/bin/python -m pip install 'gpubk[gpu]'
+sudo /opt/gpubk/bin/python -m pip install 'gpubk[gpu] @ git+https://github.com/playeriv65/GPUbk.git@main'
 sudo /opt/gpubk/bin/bk admin install
 bk doctor --probe --require-monitor --strict
 ```
@@ -1241,20 +1244,20 @@ same transaction. A root-only recovery journal protects the operation; after an
 interrupted handoff run `sudo bk admin transfer --recover --yes`, reload systemd,
 and restart the units.
 
-Package upgrades do not rewrite configuration or data. Stop the broker and monitor,
-upgrade the isolated environment, reconcile the tracked deployment, and verify:
+Package upgrades do not rewrite configuration or data. `bk update` previews the exact
+install source, then upgrades the isolated environment, reconciles the tracked
+deployment and verifies it:
 
 ```bash
-sudo systemctl stop gpubk-broker.service gpubk-monitor.service
-sudo /opt/gpubk/bin/python -m pip install --upgrade 'gpubk[gpu]'
-sudo /opt/gpubk/bin/bk admin install --yes
-bk --version
-bk broker --check
-bk doctor --probe --require-monitor --strict
+bk update                  # preview; nothing is changed
+sudo bk update --apply     # build, stop services, install, reconcile, verify
 ```
 
-See [UPGRADING.md](https://github.com/lzzmm/GPUbk/blob/main/docs/UPGRADING.md) for service restart, rollback, and release-specific
-checks.
+It installs from this repository, never from PyPI: `--ref` selects a tag, branch or
+commit (default `main`) and `--from PATH` installs a local wheel. The wheel is built
+before any service is stopped, and the services are started again if a later step
+fails. [UPGRADING.md](https://github.com/playeriv65/GPUbk/blob/main/docs/UPGRADING.md) lists the equivalent manual commands, rollback, and
+release-specific checks.
 
 ### Backup, clear, and restore
 
@@ -1538,7 +1541,7 @@ For NFS/FUSE used by multiple hosts, additionally verify locking from a second
 host because one machine cannot prove cross-host lock propagation. Every writer
 must use GPUBK.
 
-See [SECURITY.md](https://github.com/lzzmm/GPUbk/blob/main/SECURITY.md) for the supported boundary, file safety, WAL
+See [SECURITY.md](https://github.com/playeriv65/GPUbk/blob/main/SECURITY.md) for the supported boundary, file safety, WAL
 recovery, private job specs, MCP isolation, and administrator responsibilities.
 
 ## Try It Without a GPU
@@ -1566,8 +1569,8 @@ PYTHONPATH=src python3 benchmarks/scheduler_queue.py
 PYTHONPATH=src python3 benchmarks/usage_store.py
 ```
 
-Project documents: [Security](https://github.com/lzzmm/GPUbk/blob/main/SECURITY.md) ·
-[Upgrading](https://github.com/lzzmm/GPUbk/blob/main/docs/UPGRADING.md) ·
-[Release process](https://github.com/lzzmm/GPUbk/blob/main/docs/RELEASING.md) ·
-[Changelog](https://github.com/lzzmm/GPUbk/blob/main/CHANGELOG.md) ·
-[Apache-2.0 license](https://github.com/lzzmm/GPUbk/blob/main/LICENSE)
+Project documents: [Security](https://github.com/playeriv65/GPUbk/blob/main/SECURITY.md) ·
+[Upgrading](https://github.com/playeriv65/GPUbk/blob/main/docs/UPGRADING.md) ·
+[Release process](https://github.com/playeriv65/GPUbk/blob/main/docs/RELEASING.md) ·
+[Changelog](https://github.com/playeriv65/GPUbk/blob/main/CHANGELOG.md) ·
+[Apache-2.0 license](https://github.com/playeriv65/GPUbk/blob/main/LICENSE)

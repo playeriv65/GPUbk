@@ -1,4 +1,4 @@
-"""CPU-only CLI, MCP and Linux broker acceptance for the laboratory fork."""
+"""CPU-only CLI, MCP and Linux broker acceptance."""
 
 import json
 import os

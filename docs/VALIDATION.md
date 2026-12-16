@@ -1,4 +1,4 @@
-# Laboratory fork validation
+# Validation record
 
 The 2026-10-14 development validation used Linux and Python 3.12.13 with the
 checked-in uv lock file. It ran no GPU computation and made no hardware timing
@@ -27,7 +27,7 @@ devices in tmux. A client discovered its saved connection pointer, booked GPU 1,
 obtained its UUID visibility and cleared it on release. Stopping that owned
 service removed its socket and left visibility empty despite an active booking.
 
-A private historical request trace was also replayed through the fork's
+A private historical request trace was also replayed through the
 scheduler with synthetic eight-device capacity. Its adapter rounds starts down
 and durations up to one-minute slots, maps identities to synthetic UIDs, and
 releases only an entire owned reservation matching the requested device set.

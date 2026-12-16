@@ -1,4 +1,4 @@
-# Modified for the playeriv65 laboratory fork; see NOTICE.
+# Modified by playeriv65; see NOTICE.
 import re
 import unittest
 from pathlib import Path
@@ -51,9 +51,9 @@ class SingleSourceOfTruthTests(unittest.TestCase):
         expected_path = repository.removeprefix("https://github.com/")
         expected_owner, expected_name = expected_path.split("/", 1)
         allowed = {(expected_owner, expected_name)}
-        for field in ("Upstream", "Companion"):
+        for field in ("Original project", "Companion"):
             match = re.search(
-                rf'^{field}\s*=\s*"https://github.com/([^/]+)/([^"/]+)"$',
+                rf'^"?{field}"?\s*=\s*"https://github.com/([^/]+)/([^"/]+)"$',
                 pyproject,
                 re.MULTILINE,
             )
@@ -64,6 +64,8 @@ class SingleSourceOfTruthTests(unittest.TestCase):
             ROOT / "README.md",
             ROOT / "README.zh-CN.md",
             ROOT / "docs" / "GUIDE.md",
+            ROOT / "docs" / "GUIDE.zh-CN.md",
+            ROOT / "docs" / "UPGRADING.md",
             ROOT / "docs" / "RELEASING.md",
             ROOT / "tools" / "remote_acceptance.py",
         ]

@@ -2,7 +2,7 @@
 
 [English](GUIDE.md) | **简体中文**
 
-GPUBK 是面向 Linux 共享服务器的 GPU 预约工具。PyPI 包名是 `gpubk`，
+GPUBK 是面向 Linux 共享服务器的 GPU 预约工具。包名是 `gpubk`，
 日常命令使用更短的 `bk`。
 
 它可以完全离线运行，使用本地文件保存数据，核心功能没有第三方运行时依赖。
@@ -27,11 +27,14 @@ GPUBK 是协作式调度器，不代替 Linux 设备权限。拥有 `/dev/nvidia
 
 GPUBK 需要 Python 3.10 或更高版本。
 
+GPUBK 没有发布到 PyPI，PyPI 上的 `gpubk` 是另一个项目。请从本仓库安装（需要 `git`），
+把 `main` 换成 `v0.3.0` 这样的 tag 即可固定版本。
+
 ```bash
-python3 -m pip install gpubk          # 核心 CLI 与 TUI，无依赖
-python3 -m pip install 'gpubk[gpu]'  # 增加低开销 NVML 监测
-python3 -m pip install 'gpubk[mcp]'  # 增加本地 MCP 服务
-python3 -m pip install 'gpubk[all]'  # 安装全部可选功能
+python3 -m pip install 'gpubk @ git+https://github.com/playeriv65/GPUbk.git@main'          # 核心 CLI 与 TUI，无依赖
+python3 -m pip install 'gpubk[gpu] @ git+https://github.com/playeriv65/GPUbk.git@main'     # 增加低开销 NVML 监测
+python3 -m pip install 'gpubk[mcp] @ git+https://github.com/playeriv65/GPUbk.git@main'     # 增加本地 MCP 服务
+python3 -m pip install 'gpubk[all] @ git+https://github.com/playeriv65/GPUbk.git@main'     # 安装全部可选功能
 ```
 
 检查安装：
@@ -45,8 +48,7 @@ bk tutorial
 个人安装到这里已经完成，可以直接运行 `bk`。多人服务器只需要管理员再执行一次下面的
 初始化；普通用户仍然只需使用 `bk`。
 
-通过 PyPI 发布的 wheel 可直接使用系统自带 installer。若从 Git 源码目录或 sdist
-安装，请先升级当前环境里的 pip：
+从源码目录安装前，请先升级当前环境里的 pip：
 
 ```bash
 python3 -m pip install --upgrade pip
@@ -660,7 +662,7 @@ allocator 进程组再继续抛出中断。完整格式见
 ```bash
 sudo python3 -m venv /opt/gpubk
 sudo /opt/gpubk/bin/python -m pip install --upgrade pip
-sudo /opt/gpubk/bin/python -m pip install 'gpubk[gpu]'
+sudo /opt/gpubk/bin/python -m pip install 'gpubk[gpu] @ git+https://github.com/playeriv65/GPUbk.git@main'
 sudo /opt/gpubk/bin/bk admin install
 bk doctor --probe --require-monitor --strict
 ```
@@ -1041,19 +1043,17 @@ sudo systemctl start gpubk-broker.service gpubk-monitor.service
 保护整个过程；若交接中途断电，运行 `sudo bk admin transfer --recover --yes` 回到原
 账号，然后执行 `systemctl daemon-reload` 并重新启动 unit。
 
-升级软件包不会改写配置或数据。停止 broker 和 monitor，升级同一个独立环境，校准受管
-部署并检查：
+升级软件包不会改写配置或数据。`bk update` 先预览确切的安装来源，再升级同一个独立环境、
+校准受管部署并检查：
 
 ```bash
-sudo systemctl stop gpubk-broker.service gpubk-monitor.service
-sudo /opt/gpubk/bin/python -m pip install --upgrade 'gpubk[gpu]'
-sudo /opt/gpubk/bin/bk admin install --yes
-bk --version
-bk broker --check
-bk doctor --probe --require-monitor --strict
+bk update                  # 预览，不改动任何东西
+sudo bk update --apply     # 构建、停服务、安装、校准、检查
 ```
 
-服务重启、版本回滚和跨版本注意事项见 [UPGRADING.md](UPGRADING.md)。
+它从本仓库安装，不会从 PyPI 安装：`--ref` 指定 tag、分支或 commit（默认 `main`），
+`--from PATH` 安装本地 wheel。wheel 在停止任何服务之前构建；后续步骤失败时会重新启动
+服务。等价的手动命令、版本回滚和跨版本注意事项见 [UPGRADING.md](UPGRADING.md)。
 
 ### 备份、清空与恢复
 

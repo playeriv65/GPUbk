@@ -1,6 +1,6 @@
 # Reclaim idle reservations
 
-This laboratory extension uses the monitor's existing GPU snapshots. It does not
+Idle reclamation uses the monitor's existing GPU snapshots. It does not
 launch another driver sampler, signal processes or remove private command specs.
 
 `no_show_grace_seconds` is disabled at zero in existing private/system configs.

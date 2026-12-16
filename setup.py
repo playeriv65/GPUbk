@@ -15,7 +15,7 @@ def _require_setuptools(build_version: str) -> None:
         raise RuntimeError(
             "GPUBK source builds require setuptools>=77, but this installer loaded "
             f"setuptools {build_version}. Upgrade pip before installing from source, "
-            "or install the published GPUBK wheel."
+            "or install a built GPUBK wheel."
         )
 
 
@@ -25,7 +25,7 @@ def _main() -> None:
     except PackageNotFoundError as exc:
         raise RuntimeError(
             "GPUBK source builds require setuptools>=77; upgrade pip before installing "
-            "from source, or install the published GPUBK wheel."
+            "from source, or install a built GPUBK wheel."
         ) from exc
     _require_setuptools(build_version)
 

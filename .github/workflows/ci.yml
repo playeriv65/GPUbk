@@ -114,7 +114,7 @@ jobs:
           if missing:
               raise SystemExit(f"wheel missing skill files: {sorted(missing)}")
           if not any(name.endswith("/licenses/NOTICE") for name in names):
-              raise SystemExit("wheel missing fork attribution NOTICE")
+              raise SystemExit("wheel missing attribution NOTICE")
           PY
       - name: Smoke-test zero-dependency wheel
         run: |
